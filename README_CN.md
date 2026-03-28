@@ -1,0 +1,201 @@
+# CodeCLI
+
+**终端 AI 编程工具的统一会话编排器。**
+
+CodeCLI 把 Claude Code、Cursor Agent、OpenAI Codex CLI、OpenCode、Bash 包装到同一个控制层，让你可以同时运行多个 AI 会话，并通过本地终端、Telegram、微信、HTTP 消息桥或 LangChain Tool 统一管理——共用同一套命令体系。
+
+## 解决什么问题
+
+同时开多个 AI CLI 时，你很容易遇到这些情况：
+
+- 每个工具一个终端窗口，切来切去很乱
+- 出门在外看不到会话状态
+- 工具卡在 `y/n` 确认，不在电脑前没法处理
+- TUI 输出在消息 App 里一团乱码
+- 不同工具没有统一的管理方式
+
+CodeCLI 把所有 AI 会话放到一个命令入口后面，在哪都能操作。
+
+## 支持的工具
+
+| 工具 | 启动命令 | 默认可执行文件 |
+| --- | --- | --- |
+| Claude Code | `/claude [cwd]` | `claude` |
+| Cursor Agent | `/cursor [cwd]` | `agent` |
+| OpenAI Codex CLI | `/codex [cwd]` | `codex` |
+| OpenCode | `/opencode [cwd]` | `opencode` |
+| Bash | `/bash [cwd] [cmd]` | `bash` |
+
+CodeCLI 不负责安装这些工具——你自己装好，CodeCLI 负责启动、托管和编排。
+
+## 通道
+
+| 通道 | 启动方式 | 用途 |
+| --- | --- | --- |
+| 本地 CLI | `python main.py cli` | 直接在终端操作 |
+| Telegram | `python main.py telegram` | 手机远程控制 |
+| 微信 | `python main.py weixin` | 微信扫码远程控制 |
+| HTTP | `python main.py http` | 外部系统对接 |
+| Tool / LangChain | `python main.py tool` | 嵌入 AI Agent 流水线 |
+
+所有通道共用同一套消息处理和命令系统。
+
+## 快速开始
+
+**环境要求：** Python 3.10+，至少安装了一个 AI CLI 工具。
+
+```bash
+# 安装依赖
+pip install -r requirements.txt
+
+# 本地启动
+python main.py cli
+
+# 启动 Claude 会话
+/claude /path/to/project
+
+# 发送任务
+帮我审查这个项目，列出潜在问题
+
+# 查看状态
+/status
+
+# 查看输出
+/output
+```
+
+### 通过 Telegram 远程控制
+
+1. 在 [@BotFather](https://t.me/BotFather) 创建 Bot，拿到 Token
+2. 复制配置：`cp config/codecli.example.json config/codecli.json`
+3. 填入 `channels.telegram.<name>.botToken`
+4. 运行 `python main.py telegram`
+5. 在 Telegram 给 Bot 发一条消息——CodeCLI 会自动发现 chat ID 并写入配置
+
+### 通过微信远程控制
+
+```bash
+python main.py weixin
+# 首次运行：终端显示二维码，用微信扫码登录，凭据自动保存
+# 后续运行：直接连接，无需重复扫码
+```
+
+也可以单独登录：`python -m cli_orchestrator.weixin_login`
+
+### 服务器部署
+
+```bash
+./start.sh telegram        # Telegram 后台常驻
+./start.sh weixin          # 微信后台常驻
+./start.sh                 # 用配置文件的默认通道
+```
+
+脚本会先清理残留进程，再用 `nohup` 后台启动，日志写入 `logs/codecli.out`，然后自动 `tail -f` 查看日志。按 Ctrl+C 脱离日志查看，CodeCLI 继续运行。
+
+## 核心功能
+
+**多会话并行** — 同时运行多个 AI 会话，用 `/use <id>` 切换，用 `/1 text` 直接向指定会话发消息。
+
+**输出清洗** — 自动去除 TUI 边框、ANSI 控制码、spinner 动画。远程通道默认只收到最终有效结果。
+
+**输出模式控制** — `result` 模式（默认）只投递完成结果；`stream` 模式投递增量更新；automatic policy 对测试命令等长任务自动切换为 `stream`。
+
+**按键注入** — `/enter`、`/esc`、`/tab`、`/y`、`/n`、`/key ctrl+c`——远程处理确认提示和 TUI 导航。
+
+**状态检测** — 自动识别 `running`、`idle`、`completed`、`need_confirmation`、`error`、`stopped`。
+
+**跨通道归属** — 会话记录启动它的通道，用 `/handoff` 和 `/claim` 在通道间转交归属权。
+
+**消息验证门控** — 可选的密码保护，支持 TTL 和启动宽限期。
+
+**LangChain 集成** — 可作为 LangChain Tool 或 LangGraph ToolNode 使用，返回结构化数据，包含 `status_hint`、`next_suggested_commands` 和完整会话状态。
+
+## 命令速查
+
+| 分类 | 命令 |
+| --- | --- |
+| **启动** | `/claude`、`/cursor`、`/codex`、`/opencode`、`/bash`、`/start <cmd>` |
+| **发送** | 直接输入文本、`/1 text`、`/send [id] [--output mode] <text>` |
+| **确认** | `/y`、`/n`、`/enter`、`/esc`、`/tab`、`/key <name>` |
+| **监控** | `/status`、`/output`、`/screen`、`/logs`、`/watch`、`/list`、`/all` |
+| **模式** | `/mode [id] [result\|stream]` |
+| **管理** | `/use <id>`、`/stop`、`/stopall`、`/kill <id>`、`/restart` |
+| **路径** | `/cd`、`/pwd`、`/ls`、`/paths`、`/cat <file>` |
+| **归属** | `/owner`、`/handoff`、`/claim` |
+| **系统** | `/ping`、`/info`、`/help`、`/reboot`、`/exit` |
+
+所有带 `[id]` 的命令省略时默认作用于当前活跃会话。
+
+## 配置
+
+```bash
+cp config/codecli.example.json config/codecli.json
+```
+
+`config/codecli.json` 主要配置段：
+
+| 配置段 | 作用 |
+| --- | --- |
+| `default_channel` | 默认启动的通道 |
+| `channels.telegram` | Bot Token、Chat ID、文件传输口令 |
+| `channels.weixin` | 微信 Token、Account ID（扫码后自动填入） |
+| `channels.http` | HTTP 桥监听地址、端口、鉴权口令 |
+| `cli_path` | 覆盖各工具的可执行文件路径 |
+| `security.verification` | 可选的消息密码门控 |
+| `output_policy.rules` | 自定义自动输出模式规则 |
+| `worked_path` | 已保存的目录别名（`p1`、`p2`、...） |
+
+完整模板见 `config/codecli.example.json`。
+
+## LangChain / Tool 集成
+
+```python
+from cli_orchestrator import create_langchain_tool
+
+tool = create_langchain_tool(response_format="content")
+result = tool.invoke({"message": "/claude /workspace/project"})
+print(result["reply_text"])
+print(result["active_session"])
+```
+
+LangGraph `ToolNode` 用 `response_format="content_and_artifact"`。结构化返回字段详见 `CODECLI_TOOL.md`。
+
+## 架构
+
+```
+cli_orchestrator/
+├── chat.py              # 所有通道的统一消息处理入口
+├── channels.py          # 通道能力注册中心
+├── manager.py           # 会话生命周期管理
+├── process.py           # PTY 进程控制（pexpect + pyte）
+├── commands/            # 命令路由和处理
+├── chat_features/       # 帮助、路径、文件传输、消息门控
+├── manager_features/    # Watcher、通知、恢复
+├── tools/               # 各工具适配器（claude、cursor、codex…）
+├── telegram_bot.py      # Telegram 长轮询适配
+├── weixin_channel.py    # 微信 API 客户端和消息监控
+├── http_channel.py      # HTTP/JSON 桥适配
+├── langchain_tool.py    # LangChain Tool 封装
+└── protocol.py          # 共享类型和错误模型
+```
+
+所有通道先在 `ChannelRegistry` 注册能力，然后进入共享的 `Chat._handle_message()` 流程。新增通道只需要注册 + 传输适配——不需要改会话管理或进程控制。
+
+## 开发
+
+```bash
+python -m pytest                           # 运行测试
+python -m compileall cli_orchestrator      # 编译检查
+python -m pip check                        # 依赖检查
+```
+
+## 安全提示
+
+- 不要提交 `config/codecli.json`——里面可能包含真实的 Token 和密码
+- `config/codecli.example.json` 是安全的模板，可以提交
+- 消息验证门控为远程通道提供可选的密码保护
+- Tool 通道会绕过消息门控（为程序化调用设计）
+
+## License
+
+MIT

@@ -1,0 +1,201 @@
+# CodeCLI
+
+**Unified session orchestrator for terminal-based AI coding tools.**
+
+CodeCLI wraps Claude Code, Cursor Agent, OpenAI Codex CLI, OpenCode, and Bash into one control layer. Run multiple AI sessions simultaneously and manage them from your local terminal, Telegram, WeChat, an HTTP bridge, or a LangChain tool — all sharing one command system.
+
+## Why CodeCLI?
+
+When you run multiple AI CLIs at once, things get messy fast:
+
+- Switching between terminal windows for different tools
+- Can't see session status remotely
+- A tool is stuck on a `y/n` confirmation and you're not at your desk
+- TUI output is noisy and hard to read in messaging apps
+- No unified way to manage sessions across tools
+
+CodeCLI solves this by putting all your AI sessions behind one command interface, accessible from anywhere.
+
+## Supported Tools
+
+| Tool | Command | Default Executable |
+| --- | --- | --- |
+| Claude Code | `/claude [cwd]` | `claude` |
+| Cursor Agent | `/cursor [cwd]` | `agent` |
+| OpenAI Codex CLI | `/codex [cwd]` | `codex` |
+| OpenCode | `/opencode [cwd]` | `opencode` |
+| Bash | `/bash [cwd] [cmd]` | `bash` |
+
+CodeCLI does not install these tools — you install them yourself, and CodeCLI launches, manages, and orchestrates them.
+
+## Channels
+
+| Channel | Command | Use Case |
+| --- | --- | --- |
+| Local CLI | `python main.py cli` | Direct terminal access |
+| Telegram | `python main.py telegram` | Remote control from your phone |
+| WeChat | `python main.py weixin` | Remote control via WeChat (QR login) |
+| HTTP | `python main.py http` | API bridge for external systems |
+| Tool / LangChain | `python main.py tool` | Embed in AI agent pipelines |
+
+All channels share the same message handler and command system.
+
+## Quick Start
+
+**Requirements:** Python 3.10+, at least one AI CLI tool installed.
+
+```bash
+# Install
+pip install -r requirements.txt
+
+# Run locally
+python main.py cli
+
+# Start a Claude session
+/claude /path/to/project
+
+# Send a task
+Review this project and list potential issues
+
+# Check status
+/status
+
+# See output
+/output
+```
+
+### Remote via Telegram
+
+1. Create a bot with [@BotFather](https://t.me/BotFather) and get your token
+2. Copy config: `cp config/codecli.example.json config/codecli.json`
+3. Set `channels.telegram.<name>.botToken` in your config
+4. Run `python main.py telegram`
+5. Send a message to your bot — CodeCLI auto-discovers the chat ID
+
+### Remote via WeChat
+
+```bash
+python main.py weixin
+# First run: scans QR code in terminal, saves credentials automatically
+# Subsequent runs: connects directly
+```
+
+Or login separately: `python -m cli_orchestrator.weixin_login`
+
+### Server Deployment
+
+```bash
+./start.sh telegram        # Run as background daemon with Telegram
+./start.sh weixin          # Run as background daemon with WeChat
+./start.sh                 # Use default channel from config
+```
+
+The script kills any leftover CodeCLI processes, starts a new instance with `nohup`, writes logs to `logs/codecli.out`, and tails the log. Press Ctrl+C to detach — CodeCLI keeps running.
+
+## Key Features
+
+**Multi-session management** — Run multiple AI sessions in parallel, switch between them with `/use <id>`, send to a specific session with `/1 text`.
+
+**Clean output delivery** — TUI chrome, ANSI codes, spinners, and box-drawing characters are stripped. Remote channels only receive final results by default.
+
+**Output mode control** — `result` mode (default) delivers only completed output. `stream` mode delivers incremental updates. Automatic policy switches to `stream` for long-running tasks like test suites.
+
+**Key injection** — `/enter`, `/esc`, `/tab`, `/y`, `/n`, `/key ctrl+c` — handle confirmations and navigate TUI tools remotely.
+
+**State detection** — Automatically detects `running`, `idle`, `completed`, `need_confirmation`, `error`, `stopped`.
+
+**Cross-channel ownership** — Sessions track which channel started them. Use `/handoff` and `/claim` to transfer ownership between channels.
+
+**Message verification gate** — Optional password protection with configurable TTL and startup grace period.
+
+**LangChain integration** — Use CodeCLI as a LangChain Tool or LangGraph ToolNode, with structured responses including `status_hint`, `next_suggested_commands`, and full session state.
+
+## Command Reference
+
+| Category | Commands |
+| --- | --- |
+| **Start** | `/claude`, `/cursor`, `/codex`, `/opencode`, `/bash`, `/start <cmd>` |
+| **Send** | direct text, `/1 text`, `/send [id] [--output mode] <text>` |
+| **Confirm** | `/y`, `/n`, `/enter`, `/esc`, `/tab`, `/key <name>` |
+| **Monitor** | `/status`, `/output`, `/screen`, `/logs`, `/watch`, `/list`, `/all` |
+| **Mode** | `/mode [id] [result\|stream]` |
+| **Manage** | `/use <id>`, `/stop`, `/stopall`, `/kill <id>`, `/restart` |
+| **Paths** | `/cd`, `/pwd`, `/ls`, `/paths`, `/cat <file>` |
+| **Ownership** | `/owner`, `/handoff`, `/claim` |
+| **System** | `/ping`, `/info`, `/help`, `/reboot`, `/exit` |
+
+All commands with `[id]` default to the active session when omitted.
+
+## Configuration
+
+```bash
+cp config/codecli.example.json config/codecli.json
+```
+
+Key sections in `config/codecli.json`:
+
+| Section | Purpose |
+| --- | --- |
+| `default_channel` | Which channel starts by default |
+| `channels.telegram` | Bot token, chat ID, file transfer password |
+| `channels.weixin` | WeChat token, account ID (auto-filled by QR login) |
+| `channels.http` | HTTP bridge bind address, port, auth token |
+| `cli_path` | Override executable paths for each tool |
+| `security.verification` | Optional message password gate |
+| `output_policy.rules` | Custom automatic output mode rules |
+| `worked_path` | Saved directory aliases (`p1`, `p2`, ...) |
+
+See `config/codecli.example.json` for the full template.
+
+## LangChain / Tool Integration
+
+```python
+from cli_orchestrator import create_langchain_tool
+
+tool = create_langchain_tool(response_format="content")
+result = tool.invoke({"message": "/claude /workspace/project"})
+print(result["reply_text"])
+print(result["active_session"])
+```
+
+For LangGraph `ToolNode`, use `response_format="content_and_artifact"`. See `CODECLI_TOOL.md` for the full structured response schema.
+
+## Architecture
+
+```
+cli_orchestrator/
+├── chat.py              # Unified message handler for all channels
+├── channels.py          # Channel capability registry
+├── manager.py           # Session lifecycle management
+├── process.py           # PTY process control (pexpect + pyte)
+├── commands/            # Command routing and handlers
+├── chat_features/       # Help, paths, file transfer, message gate
+├── manager_features/    # Watcher, notifications, restore
+├── tools/               # Per-tool adapters (claude, cursor, codex, ...)
+├── telegram_bot.py      # Telegram long-polling adapter
+├── weixin_channel.py    # WeChat API client and monitor
+├── http_channel.py      # HTTP/JSON bridge adapter
+├── langchain_tool.py    # LangChain tool wrapper
+└── protocol.py          # Shared types and error model
+```
+
+All channels register capabilities with `ChannelRegistry` and then enter the shared `Chat._handle_message()` flow. Adding a new channel means adding registration + transport — no changes to session management or process control.
+
+## Development
+
+```bash
+python -m pytest                           # Run tests
+python -m compileall cli_orchestrator      # Compile check
+python -m pip check                        # Dependency check
+```
+
+## Security Notes
+
+- Never commit `config/codecli.json` — it may contain real tokens and passwords
+- `config/codecli.example.json` is the safe template for version control
+- The message verification gate adds optional password protection for remote channels
+- The tool channel bypasses the message gate (designed for programmatic access)
+
+## License
+
+MIT

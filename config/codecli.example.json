@@ -1,0 +1,71 @@
+{
+    "default_channel": {
+        "default": "cli",
+        "chat": "brain_agent",
+        "http": "ops_bridge",
+        "weixin": "user_weixin"
+    },
+    "channels": {
+        "http": {
+            "ops_bridge": {
+                "enabled": false,
+                "bind": "127.0.0.1",
+                "port": 8787,
+                "channelId": "ops_bridge",
+                "authToken": "CHANGE_ME",
+                "authTokenEnv": "CODECLI_HTTP_AUTH_TOKEN",
+                "senderField": "sender",
+                "messageField": "text",
+                "messagePath": "/message",
+                "eventsPath": "/events"
+            }
+        },
+        "weixin": {
+            "user_weixin": {
+                "enabled": false,
+                "token": "",
+                "account_id": "",
+                "base_url": "https://ilinkai.weixin.qq.com",
+                "state_dir": "sessions/weixin"
+            }
+        },
+        "telegram": {
+            "brain_agent": {
+                "enabled": false,
+                "botToken": "",
+                "chatId": "",
+                "fileTransferPassword": "CHANGE_ME"
+            }
+        }
+    },
+    "security": {
+        "verification": {
+            "enabled": false,
+            "startup_grace_seconds": 0,
+            "prefix": "/auth",
+            "ttl_seconds": 7200,
+            "password": "",
+            "password_env": "CODECLI_MESSAGE_PASSWORD"
+        }
+    },
+    "cli_path": {
+        "cursor": "agent",
+        "claude": "claude",
+        "codex": "codex",
+        "opencode": "opencode"
+    },
+    "output_policy": {
+        "rules": [
+            {
+                "name": "codex-send-tests",
+                "mode": "stream",
+                "provider": "codex",
+                "commandMode": "send_command",
+                "template": "test_command"
+            }
+        ]
+    },
+    "worked_path": [
+        "/mnt/d/agent_work/codecli"
+    ]
+}

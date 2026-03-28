@@ -1,0 +1,52 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "codecli"
+version = "0.1.0"
+description = "Unified session orchestration for terminal-based AI coding tools."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "pexpect>=4.9",
+    "pyte>=0.8",
+]
+
+[project.scripts]
+codecli = "cli_orchestrator.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["cli_orchestrator*"]
+
+[tool.mypy]
+cache_dir = "/tmp/codecli-mypy-cache"
+sqlite_cache = true
+exclude = '''(?x)(
+    ^logs/
+  | ^dist/
+  | ^codecli\.egg-info/
+  | (^|.*/)__pycache__/
+  | ^tests/langchain_.*_demo\.py$
+  | ^tests/langgraph_toolnode_demo\.py$
+  | ^tests/claude_demo\.py$
+)'''
+
+[[tool.mypy.overrides]]
+module = ["pexpect"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = [
+    "cli_orchestrator.chat_features.*",
+    "cli_orchestrator.manager_features.*",
+]
+disable_error_code = ["attr-defined"]
+
+[[tool.mypy.overrides]]
+module = ["test_chat_commands", "tests.test_chat_commands"]
+disable_error_code = ["func-returns-value", "var-annotated", "method-assign", "union-attr"]
+
+[[tool.mypy.overrides]]
+module = ["test_invoke_model_messages", "tests.test_invoke_model_messages"]
+disable_error_code = ["call-arg"]
