@@ -1,3 +1,5 @@
+中文 | [English](README.md)
+
 # CodeCLI
 
 **终端 AI 编程工具的统一会话编排器。**

@@ -1,3 +1,5 @@
+[中文](README_CN.md) | English
+
 # CodeCLI
 
 **Unified session orchestrator for terminal-based AI coding tools.**
