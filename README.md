@@ -47,7 +47,11 @@ All channels share the same message handler and command system.
 **Requirements:** Python 3.10+, at least one AI CLI tool installed.
 
 ```bash
-# Install
+# Clone the repository
+git clone https://github.com/ax128/CodeCLI.git
+cd CodeCLI
+
+# Install dependencies
 pip install -r requirements.txt
 
 # Run locally

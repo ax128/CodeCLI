@@ -47,6 +47,10 @@ CodeCLI 不负责安装这些工具——你自己装好，CodeCLI 负责启动�
 **环境要求：** Python 3.10+，至少安装了一个 AI CLI 工具。
 
 ```bash
+# 克隆仓库
+git clone https://github.com/ax128/CodeCLI.git
+cd CodeCLI
+
 # 安装依赖
 pip install -r requirements.txt
 
