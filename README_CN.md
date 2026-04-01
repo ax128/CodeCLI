@@ -76,11 +76,13 @@ python main.py cli
 
 ```bash
 python main.py weixin
-# 首次运行：终端显示二维码，用微信扫码登录，凭据自动保存
+# 首次运行：终端直接显示二维码（需 pip install Pillow qrcode），用微信扫码登录，凭据自动保存
 # 后续运行：直接连接，无需重复扫码
 ```
 
 也可以单独登录：`python -m cli_orchestrator.weixin_login`
+
+微信通道默认返回精简版移动端 `/help`；如需 Cursor 高级命令，使用 `/help cursor`。
 
 ### 服务器部署
 
@@ -91,6 +93,8 @@ python main.py weixin
 ```
 
 脚本会先清理残留进程，再用 `nohup` 后台启动，日志写入 `logs/codecli.out`，然后自动 `tail -f` 查看日志。按 Ctrl+C 脱离日志查看，CodeCLI 继续运行。
+
+如果是在共享主机上运行，先检查 `start.sh` 是否符合你的环境。它对孤儿进程的清理策略比较激进，可能会终止同机其他 `python main.py` 进程。
 
 ## 核心功能
 
@@ -181,21 +185,23 @@ cli_orchestrator/
 
 所有通道先在 `ChannelRegistry` 注册能力，然后进入共享的 `Chat._handle_message()` 流程。新增通道只需要注册 + 传输适配——不需要改会话管理或进程控制。
 
-## 开发
+## 开发检查
 
 ```bash
-python -m pytest                           # 运行测试
 python -m compileall cli_orchestrator      # 编译检查
 python -m pip check                        # 依赖检查
 ```
+
+当前公开版本以运行时包和操作文档为主，开发期间使用的内部测试与演示脚本不包含在这个仓库快照里。
 
 ## 安全提示
 
 - 不要提交 `config/codecli.json`——里面可能包含真实的 Token 和密码
 - `config/codecli.example.json` 是安全的模板，可以提交
+- `logs/` 和 `sessions/` 属于本地运行时数据，不应作为发布内容
 - 消息验证门控为远程通道提供可选的密码保护
 - Tool 通道会绕过消息门控（为程序化调用设计）
 
 ## License
 
-MIT
+计划开源许可证：MIT。发布到 GitHub 前，请先在仓库根目录补上 `LICENSE` 文件。

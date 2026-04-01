@@ -10,7 +10,6 @@ import base64
 import json
 import os
 import struct
-import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path

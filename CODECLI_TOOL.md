@@ -42,7 +42,7 @@ from cli_orchestrator import create_langchain_tool
 
 codecli_tool = create_langchain_tool(response_format="content")
 
-print(codecli_tool.invoke({"message": "/claude /mnt/d/agent_work/codecli"})["active_session"])
+print(codecli_tool.invoke({"message": "/claude /workspace/codecli"})["active_session"])
 print(codecli_tool.invoke({"message": "Review this project and summarize risks."})["status_hint"])
 print(codecli_tool.invoke({"message": "/status"})["reply_text"])
 ```
@@ -68,7 +68,7 @@ from cli_orchestrator import create_tool_adapter
 
 adapter = create_tool_adapter()
 
-print(adapter.invoke("/codex /mnt/d/agent_work/codecli"))
+print(adapter.invoke("/codex /workspace/codecli"))
 print(adapter.invoke("Add tests for the latest change.")["status_hint"])
 print(adapter.invoke("/logs 40")["reply_text"])
 print(adapter.invoke("/stop")["reply_text"])
@@ -168,46 +168,17 @@ When you use `create_langchain_tool(response_format="content_and_artifact")`:
 Common `action` values include `start_session`, `send_message`, `inspect_session`, `inspect_output`, `inspect_logs`, `set_workdir`, `stop_session`, and `stop_all_sessions`.
 When a session is waiting for confirmation, the shortlist typically starts with `/y` and `/n`. When a session is waiting for input or has completed, the shortlist shifts toward the next task, logs, or stop commands.
 
-## Demo Script
+## Example Coverage
 
-Demos live under `tests/`. Run from the project root:
-
-```bash
-PYTHONPATH=. python tests/langchain_tool_demo.py
-```
-
-Prints the structured response payload for a short end-to-end tool sequence.
-
-Full LangChain agent example:
-
-```bash
-PYTHONPATH=. python tests/langchain_agent_demo.py
-```
-
-Uses `create_agent(...)` and drives CodeCLI as a LangChain tool.
-
-LangGraph `ToolNode` example:
-
-```bash
-PYTHONPATH=. python tests/langgraph_toolnode_demo.py
-```
-
-Uses `ToolNode` and `tools_condition` so the graph can loop between the model and CodeCLI tool calls.
-
-Multi-turn workflow:
-
-```bash
-PYTHONPATH=. python tests/langchain_multi_turn_demo.py
-```
-
-Shows repeated tool calls, structured payload per turn, and `next_suggested_commands` / `next_suggested_reason`.
+This document is the source of truth for the public tool-mode contract.
+Use the inline snippets here as the portable examples for embedding CodeCLI in agents and tool runtimes.
 
 ## Good Examples
 
 Tool mode requires an explicit path when starting an AI CLI session:
 
 ```text
-/claude /mnt/d/agent_work/project
+/claude /workspace/project
 Inspect the test failures and propose a fix.
 /status
 ```
@@ -223,7 +194,7 @@ Or with `/start` and `--cwd`:
 Or a Bash session that intentionally uses the current default working directory:
 
 ```text
-/cd /mnt/d/agent_work/project
+/cd /workspace/project
 /bash
 pwd
 ```

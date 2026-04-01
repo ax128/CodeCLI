@@ -9,12 +9,16 @@ description = "Unified session orchestration for terminal-based AI coding tools.
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
+    "aiohttp>=3.9",
     "pexpect>=4.9",
     "pyte>=0.8",
 ]
 
 [project.scripts]
 codecli = "cli_orchestrator.__main__:main"
+
+[project.optional-dependencies]
+weixin = ["Pillow>=9", "qrcode>=7.4"]
 
 [tool.setuptools.packages.find]
 include = ["cli_orchestrator*"]

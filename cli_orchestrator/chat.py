@@ -58,7 +58,7 @@ from .config import (
     parse_output_policy_rules,
     save_config,
 )
-from .weixin_channel import WeixinApiClient, WeixinMonitor, extract_text as _wx_extract_text, MAX_MSG_LEN as _WX_MAX_MSG_LEN
+from .weixin_channel import WeixinApiClient, WeixinMonitor, MAX_MSG_LEN as _WX_MAX_MSG_LEN
 from .weixin_auth import start_login as _wx_start_login, wait_for_login as _wx_wait_for_login, render_qr_terminal as _wx_render_qr, save_credentials_to_config as _wx_save_creds
 from .http_channel import HTTPChannel
 from .manager import SessionManager
@@ -1048,16 +1048,22 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
         reply_fn("\n".join(lines))
 
     def _reply_help(self, topic: str, channel_key: str, reply_fn, *, is_tg: bool | None = None) -> None:
-        is_telegram = self._channel_kind(channel_key, reply_fn=reply_fn, is_tg=is_tg) == "telegram"
+        channel_kind = self._channel_kind(channel_key, reply_fn=reply_fn, is_tg=is_tg)
+        is_telegram = channel_kind == "telegram"
+        is_weixin = channel_kind == "weixin"
         if topic in {"", "main", "general"}:
             if is_telegram:
                 self._reply_help_tg(reply_fn)
+            elif is_weixin:
+                self._reply_help_weixin(reply_fn)
             else:
                 self._reply_help_cli(reply_fn)
             return
         if topic == "cursor":
             if is_telegram:
                 self._reply_help_cursor_tg(reply_fn)
+            elif is_weixin:
+                self._reply_help_cursor_weixin(reply_fn)
             else:
                 self._reply_help_cursor_cli(reply_fn)
             return
@@ -1952,6 +1958,14 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
         if not channel:
             channel, _, _, _ = self._get_default_channel_config()
         normalized = channel.lower()
+        _known_channel = (
+            normalized in {"codecli", "cli", "telegram", "tool"}
+            or normalized.startswith("http")
+            or normalized.startswith("weixin")
+        )
+        if _known_channel:
+            logger.info("CodeCLI starting (channel=%s)", channel)
+            print(f"CodeCLI 已启动，通道: {channel}", flush=True)
         if normalized in {"codecli", "cli"}:
             await self.run_cli()
         elif normalized == "telegram":

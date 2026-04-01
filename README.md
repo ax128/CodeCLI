@@ -76,11 +76,13 @@ Review this project and list potential issues
 
 ```bash
 python main.py weixin
-# First run: scans QR code in terminal, saves credentials automatically
+# First run: QR code is drawn in the terminal (install dependencies: pip install Pillow qrcode), then scan with WeChat; credentials saved automatically
 # Subsequent runs: connects directly
 ```
 
 Or login separately: `python -m cli_orchestrator.weixin_login`
+
+WeChat uses a compact mobile `/help` view by default. Use `/help cursor` for Cursor-specific advanced commands.
 
 ### Server Deployment
 
@@ -92,11 +94,13 @@ Or login separately: `python -m cli_orchestrator.weixin_login`
 
 The script kills any leftover CodeCLI processes, starts a new instance with `nohup`, writes logs to `logs/codecli.out`, and tails the log. Press Ctrl+C to detach — CodeCLI keeps running.
 
+On shared hosts, review `start.sh` before using it as-is. Its orphan cleanup is intentionally aggressive and may stop other `python main.py` processes on the same machine.
+
 ## Key Features
 
 **Multi-session management** — Run multiple AI sessions in parallel, switch between them with `/use <id>`, send to a specific session with `/1 text`.
 
-**Clean output delivery** — TUI chrome, ANSI codes, spinners, and box-drawing characters are stripped. Remote channels only receive final results by default.
+**Clean output delivery** — TUI chrome, ANSI codes, spinners, and box-drawing characters are stripped. Telegram and WeChat remote chat channels deliver final results by default, while HTTP keeps explicit request/response acknowledgements.
 
 **Output mode control** — `result` mode (default) delivers only completed output. `stream` mode delivers incremental updates. Automatic policy switches to `stream` for long-running tasks like test suites.
 
@@ -181,21 +185,23 @@ cli_orchestrator/
 
 All channels register capabilities with `ChannelRegistry` and then enter the shared `Chat._handle_message()` flow. Adding a new channel means adding registration + transport — no changes to session management or process control.
 
-## Development
+## Development Checks
 
 ```bash
-python -m pytest                           # Run tests
 python -m compileall cli_orchestrator      # Compile check
 python -m pip check                        # Dependency check
 ```
+
+The current public release focuses on the runtime package and operator docs. Internal tests and demo scripts used during development are not included in this repository snapshot.
 
 ## Security Notes
 
 - Never commit `config/codecli.json` — it may contain real tokens and passwords
 - `config/codecli.example.json` is the safe template for version control
+- Treat `logs/` and `sessions/` as local runtime data, not release artifacts
 - The message verification gate adds optional password protection for remote channels
 - The tool channel bypasses the message gate (designed for programmatic access)
 
 ## License
 
-MIT
+Planned for public release: MIT. Add a repository-root `LICENSE` file before publishing to GitHub.

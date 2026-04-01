@@ -68,9 +68,7 @@ class HTTPChannel:
     def drain_events(self, sender: str) -> list[dict[str, str]]:
         normalized_sender = self._require_non_empty_string(sender, field_name="sender")
         with self._lock:
-            events = list(self._events.get(normalized_sender, []))
-            self._events[normalized_sender] = []
-            return events
+            return list(self._events.pop(normalized_sender, []))
 
     def serve_forever(self, on_message: Callable[[str, str], None]) -> None:
         with self._lock:
@@ -202,10 +200,16 @@ class HTTPChannel:
                 f"({HTTPChannel._MAX_BODY_SIZE} bytes)."
             )
         body = handler.rfile.read(content_length)
+        if len(body) != content_length:
+            raise ValueError("Request body is shorter than Content-Length.")
         if not body:
             return {}
         try:
-            return json.loads(body.decode("utf-8"))
+            decoded = body.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise ValueError("Invalid JSON body: request body must be valid UTF-8.") from exc
+        try:
+            return json.loads(decoded)
         except json.JSONDecodeError as exc:
             raise ValueError(f"Invalid JSON body: {exc.msg}") from exc
 

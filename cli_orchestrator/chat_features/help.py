@@ -93,6 +93,26 @@ class ChatHelpMixin:
             parse_mode="HTML",
         )
 
+    def _reply_help_weixin(self, reply_fn):
+        verify_hint = ""
+        if self._message_gate_enabled():
+            ttl_text = self._format_duration_zh(self._get_message_gate_ttl_seconds())
+            verify_hint = (
+                f"验证: {self._get_message_gate_prefix()} <password>（一次有效 {ttl_text}）\n"
+            )
+        reply_fn(
+            "微信常用命令\n"
+            "启动: /claude [cwd] | /codex [cwd] | /cursor [cwd]\n"
+            "发送: 直接发文本 | /1 text | /2 text | /send [id] text\n"
+            "查看: /s [id] | /o [id] | /l | /watch [id]\n"
+            "确认: /y [id] | /n [id] | /enter [id] | /i [id]\n"
+            "管理: /use id | /stop [id] | /kill <id>\n"
+            "路径: /paths | /cd path | /ls [path] | /cat <file>\n"
+            "说明: 微信默认静默发送，只在完成/确认节点回结果\n"
+            f"{verify_hint}"
+            "更多: /help cursor"
+        )
+
     def _reply_help_cursor_tg(self, reply_fn):
         reply_fn(
             "<b>Cursor Advanced</b>\n"
@@ -106,6 +126,19 @@ class ChatHelpMixin:
             "<code>/start cursor ...</code> - Pass official Cursor CLI args directly\n"
             "\nUse <code>/help</code> to return to the common command list.",
             parse_mode="HTML",
+        )
+
+    def _reply_help_cursor_weixin(self, reply_fn):
+        reply_fn(
+            "Cursor 高级命令\n"
+            "/cursor-plan [cwd] - 计划模式\n"
+            "/cursor-ask [cwd] - 提问模式\n"
+            "/cursor-resume [chat-id] [cwd] - 恢复会话\n"
+            "/cursor-worktree [name] [cwd] - 在 git worktree 启动\n"
+            "/cursor-model <model> [cwd] - 指定模型启动\n"
+            "/cursor-ls - 列出可恢复会话\n"
+            "/cursor-models - 列出可用模型\n"
+            "返回: /help"
         )
 
     def _reply_help_cli(self, reply_fn):

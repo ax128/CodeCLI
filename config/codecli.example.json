@@ -1,7 +1,7 @@
 {
     "default_channel": {
         "default": "cli",
-        "chat": "brain_agent",
+        "chat": "agent",
         "http": "ops_bridge",
         "weixin": "user_weixin"
     },
@@ -30,7 +30,7 @@
             }
         },
         "telegram": {
-            "brain_agent": {
+            "agent": {
                 "enabled": false,
                 "botToken": "",
                 "chatId": "",
@@ -66,6 +66,6 @@
         ]
     },
     "worked_path": [
-        "/mnt/d/agent_work/codecli"
+        "/codecli"
     ]
 }
