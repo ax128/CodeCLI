@@ -1,0 +1,16 @@
+# This file pins transitive dependencies for reproducible installs.
+# Update by resolving the dependency set for runtime requirements and recording exact versions.
+
+aiohappyeyeballs==2.6.1
+aiohttp==3.13.4
+aiosignal==1.4.0
+attrs==26.1.0
+frozenlist==1.8.0
+idna==3.11
+multidict==6.7.1
+pexpect==4.9.0
+propcache==0.4.1
+ptyprocess==0.7.0
+pyte==0.8.2
+wcwidth==0.6.0
+yarl==1.23.0

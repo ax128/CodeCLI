@@ -52,7 +52,8 @@ git clone https://github.com/ax128/CodeCLI.git
 cd CodeCLI
 
 # Install dependencies
-pip install -r requirements.txt
+pip install -r requirements.lock   # pinned for reproducible installs
+# or: pip install -r requirements.txt
 
 # Run locally
 python main.py cli
@@ -74,9 +75,9 @@ Review this project and list potential issues
 
 1. Create a bot with [@BotFather](https://t.me/BotFather) and get your token
 2. Copy config: `cp config/codecli.example.json config/codecli.json`
-3. Set `channels.telegram.<name>.botToken` in your config
+3. Set `channels.telegram.<name>.botToken` (or `botTokenEnv`) in your config
 4. Run `python main.py telegram`
-5. Send a message to your bot — CodeCLI auto-discovers the chat ID
+5. Bind the chat by sending `/bind <token>` (from `bindToken` / `bindTokenEnv`) — CodeCLI discovers and saves the chat ID
 
 ### Remote via WeChat
 
@@ -100,7 +101,7 @@ WeChat uses a compact mobile `/help` view by default. Use `/help cursor` for Cur
 
 The script kills any leftover CodeCLI processes, starts a new instance with `nohup`, writes logs to `logs/codecli.out`, and tails the log. Press Ctrl+C to detach — CodeCLI keeps running.
 
-On shared hosts, review `start.sh` before using it as-is. Its orphan cleanup is intentionally aggressive and may stop other `python main.py` processes on the same machine.
+On shared hosts, review `start.sh` before using it as-is.
 
 ## Key Features
 
@@ -125,12 +126,12 @@ On shared hosts, review `start.sh` before using it as-is. Its orphan cleanup is 
 | Category | Commands |
 | --- | --- |
 | **Start** | `/claude`, `/cursor`, `/codex`, `/opencode`, `/bash`, `/start <cmd>` |
-| **Send** | direct text, `/1 text`, `/send [id] [--output mode] <text>` |
+| **Send** | direct text, `/1 text`, `/send [#id] [--output mode] <text>`, `/send <id> -- <text>` |
 | **Confirm** | `/y`, `/n`, `/enter`, `/esc`, `/tab`, `/key <name>` |
 | **Monitor** | `/status`, `/output`, `/screen`, `/logs`, `/watch`, `/list`, `/all` |
 | **Mode** | `/mode [id] [result\|stream]` |
 | **Manage** | `/use <id>`, `/stop`, `/stopall`, `/kill <id>`, `/restart` |
-| **Paths** | `/cd`, `/pwd`, `/ls`, `/paths`, `/cat <file>` |
+| **Paths** | `/cd`, `/pwd`, `/ls [--all] [path]`, `/paths`, `/cat <file>` |
 | **Ownership** | `/owner`, `/handoff`, `/claim` |
 | **System** | `/ping`, `/info`, `/help`, `/reboot`, `/exit` |
 
@@ -210,4 +211,4 @@ The current public release focuses on the runtime package and operator docs. Int
 
 ## License
 
-Planned for public release: MIT. Add a repository-root `LICENSE` file before publishing to GitHub.
+MIT License. See `LICENSE`.

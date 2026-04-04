@@ -23,6 +23,7 @@ config/*
 
 .claude/
 .cursor/
+.codex
 
 .venv/
 venv/

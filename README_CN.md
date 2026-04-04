@@ -52,7 +52,8 @@ git clone https://github.com/ax128/CodeCLI.git
 cd CodeCLI
 
 # 安装依赖
-pip install -r requirements.txt
+pip install -r requirements.lock   # 固定版本，便于复现
+# 或：pip install -r requirements.txt
 
 # 本地启动
 python main.py cli
@@ -74,9 +75,9 @@ python main.py cli
 
 1. 在 [@BotFather](https://t.me/BotFather) 创建 Bot，拿到 Token
 2. 复制配置：`cp config/codecli.example.json config/codecli.json`
-3. 填入 `channels.telegram.<name>.botToken`
+3. 填入 `channels.telegram.<name>.botToken`（或 `botTokenEnv`）
 4. 运行 `python main.py telegram`
-5. 在 Telegram 给 Bot 发一条消息——CodeCLI 会自动发现 chat ID 并写入配置
+5. 在 Telegram 向 Bot 发送 `/bind <token>`（来自 `bindToken` / `bindTokenEnv`）完成绑定，CodeCLI 会发现并写入 chatId
 
 ### 通过微信远程控制
 
@@ -100,7 +101,7 @@ python main.py weixin
 
 脚本会先清理残留进程，再用 `nohup` 后台启动，日志写入 `logs/codecli.out`，然后自动 `tail -f` 查看日志。按 Ctrl+C 脱离日志查看，CodeCLI 继续运行。
 
-如果是在共享主机上运行，先检查 `start.sh` 是否符合你的环境。它对孤儿进程的清理策略比较激进，可能会终止同机其他 `python main.py` 进程。
+如果是在共享主机上运行，先检查 `start.sh` 是否符合你的环境。
 
 ## 核心功能
 
@@ -125,12 +126,12 @@ python main.py weixin
 | 分类 | 命令 |
 | --- | --- |
 | **启动** | `/claude`、`/cursor`、`/codex`、`/opencode`、`/bash`、`/start <cmd>` |
-| **发送** | 直接输入文本、`/1 text`、`/send [id] [--output mode] <text>` |
+| **发送** | 直接输入文本、`/1 text`、`/send [#id] [--output mode] <text>`、`/send <id> -- <text>` |
 | **确认** | `/y`、`/n`、`/enter`、`/esc`、`/tab`、`/key <name>` |
 | **监控** | `/status`、`/output`、`/screen`、`/logs`、`/watch`、`/list`、`/all` |
 | **模式** | `/mode [id] [result\|stream]` |
 | **管理** | `/use <id>`、`/stop`、`/stopall`、`/kill <id>`、`/restart` |
-| **路径** | `/cd`、`/pwd`、`/ls`、`/paths`、`/cat <file>` |
+| **路径** | `/cd`、`/pwd`、`/ls [--all] [path]`、`/paths`、`/cat <file>` |
 | **归属** | `/owner`、`/handoff`、`/claim` |
 | **系统** | `/ping`、`/info`、`/help`、`/reboot`、`/exit` |
 
@@ -210,4 +211,4 @@ python -m pip check                        # 依赖检查
 
 ## License
 
-计划开源许可证：MIT。发布到 GitHub 前，请先在仓库根目录补上 `LICENSE` 文件。
+MIT License，详见 `LICENSE`。
