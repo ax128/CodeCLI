@@ -55,6 +55,9 @@ cd CodeCLI
 pip install -r requirements.lock   # 固定版本，便于复现
 # 或：pip install -r requirements.txt
 
+# 生成运行时配置（必需）
+cp config/codecli.example.json config/codecli.json
+
 # 本地启动
 python main.py cli
 
@@ -75,9 +78,9 @@ python main.py cli
 
 1. 在 [@BotFather](https://t.me/BotFather) 创建 Bot，拿到 Token
 2. 复制配置：`cp config/codecli.example.json config/codecli.json`
-3. 填入 `channels.telegram.<name>.botToken`（或 `botTokenEnv`）
-4. 运行 `python main.py telegram`
-5. 在 Telegram 向 Bot 发送 `/bind <token>`（来自 `bindToken` / `bindTokenEnv`）完成绑定，CodeCLI 会发现并写入 chatId
+3. 选择一个 Telegram 配置名 `<name>`（例如 `agent`），并把 `default_channel.chat` 设为 `<name>`
+4. 设置 `channels.telegram.<name>.enabled=true`，并填写 `botToken`
+5. 若 `chatId` 为空，运行 `python main.py telegram` 后在 120 秒内向 Bot 发送任意消息即可自动发现并写回 `chatId`
 
 ### 通过微信远程控制
 
@@ -90,6 +93,28 @@ python main.py weixin
 也可以单独登录：`python -m cli_orchestrator.weixin_login`
 
 微信通道默认返回精简版移动端 `/help`；如需 Cursor 高级命令，使用 `/help cursor`。
+
+注意：微信通道目前仅支持文本消息（不支持图片/文件/语音等媒体）。
+
+### 通过 HTTP bridge 远程控制
+
+1. 在 `config/codecli.json` 中设置 `channels.http.<name>.enabled=true`，并配置强 `authToken`（不要用 `CHANGE_ME`）
+2. 运行 `python main.py http`（使用 `default_channel.http`）或 `python main.py http:<name>`
+3. POST 消息并轮询事件（模板默认 `127.0.0.1:8787`、`/message`、`/events`；鉴权通过 `X-CodeCLI-Token` 或 `Authorization: Bearer ...`；均可在 config 中调整）：
+
+```bash
+# 发送一条消息
+curl -sS -X POST "http://127.0.0.1:8787/message" \
+  -H "Content-Type: application/json" \
+  -H "X-CodeCLI-Token: <authToken>" \
+  -d '{"sender":"alice","text":"/status"}'
+
+# 拉取事件（会 drain 掉该 sender 的队列）
+curl -sS "http://127.0.0.1:8787/events?sender=alice" \
+  -H "X-CodeCLI-Token: <authToken>"
+```
+
+返回值：`POST /message` 返回 `{"ok": true, "accepted": true, "channel_key": "..."}`；`GET /events` 返回 `{"ok": true, "events": [{"text": "...", ...}]}`（events 会被 drain）。
 
 ### 服务器部署
 
@@ -126,12 +151,12 @@ python main.py weixin
 | 分类 | 命令 |
 | --- | --- |
 | **启动** | `/claude`、`/cursor`、`/codex`、`/opencode`、`/bash`、`/start <cmd>` |
-| **发送** | 直接输入文本、`/1 text`、`/send [#id] [--output mode] <text>`、`/send <id> -- <text>` |
+| **发送** | 直接输入文本、`/1 text`、`/send [id] [--output result\|stream] <text>` |
 | **确认** | `/y`、`/n`、`/enter`、`/esc`、`/tab`、`/key <name>` |
 | **监控** | `/status`、`/output`、`/screen`、`/logs`、`/watch`、`/list`、`/all` |
 | **模式** | `/mode [id] [result\|stream]` |
 | **管理** | `/use <id>`、`/stop`、`/stopall`、`/kill <id>`、`/restart` |
-| **路径** | `/cd`、`/pwd`、`/ls [--all] [path]`、`/paths`、`/cat <file>` |
+| **路径** | `/cd`、`/pwd`、`/ls [path]`、`/paths`、`/cat <file>` |
 | **归属** | `/owner`、`/handoff`、`/claim` |
 | **系统** | `/ping`、`/info`、`/help`、`/reboot`、`/exit` |
 
@@ -142,6 +167,8 @@ python main.py weixin
 ```bash
 cp config/codecli.example.json config/codecli.json
 ```
+
+`config/codecli.json` 对所有模式都是必需的。Telegram 和 HTTP 通道必须把对应配置段的 `enabled` 设为 `true` 才会启动（HTTP 还要求 `authToken` 非空；不要保持为 `CHANGE_ME`）。
 
 `config/codecli.json` 主要配置段：
 
@@ -159,6 +186,8 @@ cp config/codecli.example.json config/codecli.json
 完整模板见 `config/codecli.example.json`。
 
 ## LangChain / Tool 集成
+
+LangChain 是可选依赖，不包含在 `requirements.txt` / `requirements.lock` 中。使用 `create_langchain_tool(...)` 前需自行安装（例如 `pip install langchain pydantic`）。
 
 ```python
 from cli_orchestrator import create_langchain_tool

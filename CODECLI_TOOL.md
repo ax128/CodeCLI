@@ -95,6 +95,8 @@ Supported default values:
 - `tool`
 - `http`
 - `http:<name>` (e.g. `http:ops_bridge`)
+- `weixin`
+- `weixin:<name>` (e.g. `weixin:user_weixin`)
 
 ## Constraints For Agents
 

@@ -55,6 +55,9 @@ cd CodeCLI
 pip install -r requirements.lock   # pinned for reproducible installs
 # or: pip install -r requirements.txt
 
+# Create runtime config (required)
+cp config/codecli.example.json config/codecli.json
+
 # Run locally
 python main.py cli
 
@@ -75,9 +78,9 @@ Review this project and list potential issues
 
 1. Create a bot with [@BotFather](https://t.me/BotFather) and get your token
 2. Copy config: `cp config/codecli.example.json config/codecli.json`
-3. Set `channels.telegram.<name>.botToken` (or `botTokenEnv`) in your config
-4. Run `python main.py telegram`
-5. Bind the chat by sending `/bind <token>` (from `bindToken` / `bindTokenEnv`) — CodeCLI discovers and saves the chat ID
+3. Pick a Telegram config name `<name>` (e.g. `agent`) and set `default_channel.chat` to `<name>`
+4. Set `channels.telegram.<name>.enabled=true` and configure `botToken`
+5. If `chatId` is empty, run `python main.py telegram` and send any message to the bot within 120s — CodeCLI discovers and saves the chat ID
 
 ### Remote via WeChat
 
@@ -90,6 +93,28 @@ python main.py weixin
 Or login separately: `python -m cli_orchestrator.weixin_login`
 
 WeChat uses a compact mobile `/help` view by default. Use `/help cursor` for Cursor-specific advanced commands.
+
+Note: the WeChat channel is text-only (no images/files/voice).
+
+### Remote via HTTP bridge
+
+1. In `config/codecli.json`, set `channels.http.<name>.enabled=true` and set a strong `authToken` (not `CHANGE_ME`)
+2. Run `python main.py http` (uses `default_channel.http`) or `python main.py http:<name>`
+3. POST messages and poll events (default template uses `127.0.0.1:8787`, `/message`, `/events`; auth via `X-CodeCLI-Token` or `Authorization: Bearer ...`):
+
+```bash
+# Send one message
+curl -sS -X POST "http://127.0.0.1:8787/message" \
+  -H "Content-Type: application/json" \
+  -H "X-CodeCLI-Token: <authToken>" \
+  -d '{"sender":"alice","text":"/status"}'
+
+# Poll events (drains the queue for that sender)
+curl -sS "http://127.0.0.1:8787/events?sender=alice" \
+  -H "X-CodeCLI-Token: <authToken>"
+```
+
+Responses: `POST /message` returns `{"ok": true, "accepted": true, "channel_key": "..."}` and `GET /events` returns `{"ok": true, "events": [{"text": "...", ...}]}`.
 
 ### Server Deployment
 
@@ -126,12 +151,12 @@ On shared hosts, review `start.sh` before using it as-is.
 | Category | Commands |
 | --- | --- |
 | **Start** | `/claude`, `/cursor`, `/codex`, `/opencode`, `/bash`, `/start <cmd>` |
-| **Send** | direct text, `/1 text`, `/send [#id] [--output mode] <text>`, `/send <id> -- <text>` |
+| **Send** | direct text, `/1 text`, `/send [id] [--output result\|stream] <text>` |
 | **Confirm** | `/y`, `/n`, `/enter`, `/esc`, `/tab`, `/key <name>` |
 | **Monitor** | `/status`, `/output`, `/screen`, `/logs`, `/watch`, `/list`, `/all` |
 | **Mode** | `/mode [id] [result\|stream]` |
 | **Manage** | `/use <id>`, `/stop`, `/stopall`, `/kill <id>`, `/restart` |
-| **Paths** | `/cd`, `/pwd`, `/ls [--all] [path]`, `/paths`, `/cat <file>` |
+| **Paths** | `/cd`, `/pwd`, `/ls [path]`, `/paths`, `/cat <file>` |
 | **Ownership** | `/owner`, `/handoff`, `/claim` |
 | **System** | `/ping`, `/info`, `/help`, `/reboot`, `/exit` |
 
@@ -142,6 +167,8 @@ All commands with `[id]` default to the active session when omitted.
 ```bash
 cp config/codecli.example.json config/codecli.json
 ```
+
+`config/codecli.json` is required for all modes. Telegram and HTTP channels will not start unless their `enabled` flag is set to `true` (and HTTP requires a non-empty `authToken`; don’t leave it as `CHANGE_ME`).
 
 Key sections in `config/codecli.json`:
 
@@ -159,6 +186,8 @@ Key sections in `config/codecli.json`:
 See `config/codecli.example.json` for the full template.
 
 ## LangChain / Tool Integration
+
+LangChain is optional and not included in `requirements.txt` / `requirements.lock`. Install it before using `create_langchain_tool(...)` (e.g. `pip install langchain pydantic`).
 
 ```python
 from cli_orchestrator import create_langchain_tool
