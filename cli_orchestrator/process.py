@@ -936,8 +936,8 @@ class CursorSessionProcess(_BaseJsonSessionProcess):
     """Persistent wrapper around `agent -p --output-format stream-json`.
 
     Cursor CLI exposes a documented headless interface with structured events and
-    `--resume` support. This wrapper keeps the returned chat id so CodeCLI can
-    resume the same Cursor thread after `/reboot` or process restoration.
+    `--resume` support. This wrapper keeps the returned chat id so explicit session
+    restart or restore flows can resume the same Cursor thread.
     """
 
     _executable_label = "Cursor"

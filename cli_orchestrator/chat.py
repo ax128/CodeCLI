@@ -1,9 +1,9 @@
 """
-Chat layer — 统一对话接口，支持本地 CLI、Telegram、HTTP 与 Tool 四种通道。
+Chat layer — 统一对话接口，支持本地 CLI、Telegram、WeChat、HTTP 与嵌入式 Tool API。
 
-所有指令都支持 [id] 指定 session，省略则使用当前活跃 session。
-Telegram 仅对已知 /命令 走控制路由；未知 /... 会按原文回退到当前活跃会话。
-Telegram 默认采用 clean-result delivery：发送任务后不回即时 `[session N] sent`，只在 turn 完成或确认/终态节点回有效结果。
+带 `[id]` 的指令可指定 session，省略则使用当前活跃 session。
+Telegram 与 WeChat 仅对已知 /命令 走控制路由；未知 /... 会按原文回退到当前活跃会话。
+Telegram 与 WeChat 默认采用 clean-result delivery：发送任务后不回即时 `[session N] sent`，只在 turn 完成或确认/终态节点回有效结果。
 输出策略优先级固定为：`/send --output` 单次 override > `/mode` session 默认 > automatic policy > 系统默认 `result`。
 automatic policy 当前会在高置信的测试、全局搜索和明显长任务上自动放大到 `stream`；短问答、控制输入和普通短任务继续保持 `result` 或默认回退。
 `/status`、`/info` 与 Tool structured response 会暴露 default/effective output 及其来源；`output_policy.rules` 可按 provider / commandMode / template 扩展 automatic policy。
@@ -558,6 +558,8 @@ class Chat(
             try:
                 info = get_session(sid)
             except KeyError:
+                return None, False
+            if not isinstance(info, dict):
                 return None, False
             try:
                 stored_mode = self._normalize_output_mode(info.get("output_mode"))
@@ -1719,17 +1721,6 @@ class Chat(
             "reply_text"
         ]
 
-    @staticmethod
-    def _tool_status_from_reply(reply_text: str) -> str:
-        """Fallback only. Prefer structured AgentError for status; do not use reply text as primary failure signal."""
-        lowered = reply_text.lower()
-        if any(
-            token in lowered
-            for token in ["not found", "failed", "invalid", "error", "usage:"]
-        ):
-            return "error"
-        return "ok"
-
     def handle_tool_message_structured(
         self, text: str, channel_key: str = "tool:default"
     ) -> dict:
@@ -1789,7 +1780,7 @@ class Chat(
                     )
             except KeyError:
                 active_session = None
-        # Structured error is the only source of status; no reply-text-based failure signal (doc §4.1, §6.3)
+        # Structured AgentError is the only source of tool status; reply text is presentation only.
         tool_status = "error" if agent_error is not None else "ok"
         if agent_error is not None:
             logger.info(

@@ -1,6 +1,7 @@
 import json
 import sys
 import types
+from types import SimpleNamespace
 
 import pytest
 
@@ -283,6 +284,34 @@ def test_render_qr_terminal_renders_http_url(monkeypatch, capsys):
     output = capsys.readouterr().out
     assert "请用微信扫描下方二维码：" in output
     assert any(block in output for block in ("█", "▀", "▄"))
+
+
+@pytest.mark.asyncio
+async def test_weixin_send_message_raises_on_non_200(monkeypatch):
+    from cli_orchestrator.weixin_channel import WeixinApiClient
+
+    class FakeResponse:
+        status = 503
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        async def text(self):
+            return "upstream unavailable"
+
+    fake_session = SimpleNamespace(post=lambda *args, **kwargs: FakeResponse())
+    api = WeixinApiClient(base_url="http://localhost", token="fake")
+
+    async def fake_ensure_session():
+        return fake_session
+
+    monkeypatch.setattr(api, "_ensure_session", fake_ensure_session)
+
+    with pytest.raises(RuntimeError, match="sendMessage 503: upstream unavailable"):
+        await api.send_message("user", "context", "hello", account_id="account")
 
 
 @pytest.mark.asyncio

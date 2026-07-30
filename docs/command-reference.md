@@ -1,13 +1,16 @@
 # CodeCLI Command Reference
 
-本文档收敛命令行为、常见用法与相关约定。README 只保留入口说明，命令细节以本文为准。
+[中文 README](../README_CN.md) · [English README](../README.md) · [Architecture](architecture.md)
+
+本文档是命令行为、常见用法与通道差异的事实来源。README 只保留入口和速查摘要。
 
 ## 使用约定
 
 - 所有带 `[id]` 的命令都可以省略 id，省略时默认作用于当前活跃会话
 - 直接输入普通文本，会发送到当前活跃会话
-- Telegram 默认采用 clean-result delivery：普通文本和未知 slash fallback 成功后不回即时 `[session N] sent`，而是在 turn 完成/确认/终态节点回有效结果
-- CLI 与 Tool 不受影响，仍保留即时发送确认；如需实时过程输出，请显式使用 `/watch`
+- Telegram 与 WeChat 默认采用 clean-result delivery：普通文本和未知 slash fallback 成功后不回即时 `[session N] sent`，而是在 turn 完成/确认/终态节点回有效结果
+- HTTP 保留即时发送确认，CLI 与嵌入式 Tool API 也保留同步确认；如需实时过程输出，请显式使用 `/watch`
+- 投递是 best effort：内存 pending、事件队列、通道注销、过期和连续传输失败都可能导致结果丢弃，不是持久化 exactly-once 保证
 - 输出模式优先级固定为：`/send --output ...` 单次 override > `/mode` session 默认 > automatic policy > 系统默认 `result`
 - automatic policy 已对高置信测试、全局搜索和明显长任务生效；短问答、控制输入和普通短任务继续保持 `result` 或默认回退
 - automatic policy 只作为显式控制之外的补充层，不会覆盖 `/send --output`、`/mode`，也不会替代 `/watch`
@@ -29,8 +32,8 @@
 | `/cursor [cwd]` | 在指定目录启动 Cursor Agent |
 | `/cursor-plan [cwd]` | 以 Cursor Plan 模式启动，先规划再动手 |
 | `/cursor-ask [cwd]` | 以 Cursor Ask 模式启动，只读问答 |
-| `/cursor-resume [chat-id] [--cwd path]` | 恢复最近或指定的 Cursor 会话 |
-| `/cursor-worktree [name] [--cwd path]` | 以 Cursor worktree 模式启动独立工作树 |
+| `/cursor-resume [chat-id] [cwd]` / `/cursor-resume [chat-id] --cwd <path>` | 恢复最近或指定的 Cursor 会话 |
+| `/cursor-worktree [name] [cwd]` / `/cursor-worktree [name] --cwd <path>` | 以 Cursor worktree 模式启动独立工作树 |
 | `/cursor-model <model> [cwd]` | 使用指定模型启动 Cursor |
 | `/cursor-ls` | 列出可恢复的 Cursor 会话 |
 | `/cursor-models` | 列出当前账号可用的 Cursor 模型 |
@@ -120,7 +123,7 @@
 }
 ```
 
-当前 Phase 10 只支持最小 typed schema：
+当前只支持以下 typed schema：
 
 - `name`: 规则名，也会出现在 source visibility 中
 - `mode`: `result` 或 `stream`
@@ -182,6 +185,7 @@
 
 - 默认最多直接显示 100 行
 - 超过 100 行时，会进入确认流程，可回复 `y`、`from <N>`、`grep <关键词>`、`n`
+- `y` 在 CLI/Tool 中返回全文；Telegram 的预格式化消息有长度上限，长文件应使用 `from <N>` 或 `grep`
 - `from <N>` 会从第 N 行开始显示最多 100 行
 - `grep <关键词>` 会显示匹配行及前后各 50 行上下文
 - 拒绝读取符号链接文件
@@ -196,7 +200,7 @@
 要求：
 
 - 只允许 `.md` 文件
-- 口令来自 `channels.telegram.<name>.fileTransferPassword`
+- 口令来自 `channels.telegram.<name>.fileTransferPassword`；留空即禁用，且不得使用 `CHANGE_ME` 占位值
 - 文件路径必须位于当前 `/cd` 目录或某个 `worked_path` 目录下
 - 文件路径中不允许出现符号链接
 
@@ -213,7 +217,8 @@
 
 补充：
 
-- 在嵌入式 Tool 模式中，`/exit` 和 `/reboot` 不会终止宿主进程；请改用 `/stopall`
+- 在嵌入式 Tool API 中，`/exit` 和 `/reboot` 不会终止宿主进程；请改用 `/stopall`
+- `python main.py tool` 不提供 IPC、HTTP 或 stdin 请求协议；外部 Agent 应使用 `create_tool_adapter()` 或 `create_langchain_tool()`
 
 ## 常见流程
 

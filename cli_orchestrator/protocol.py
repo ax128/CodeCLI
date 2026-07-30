@@ -1,5 +1,6 @@
 # Standard API protocol layer: errors, events, request/response, transport.
-# See docs/api_standardization_report.md section 5–6, 10.
+# Request/approval models and the parser package remain preparatory; current runtime
+# boundaries are documented in docs/architecture.md.
 
 from dataclasses import dataclass, field
 from enum import Enum

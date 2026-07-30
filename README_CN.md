@@ -38,9 +38,9 @@ CodeCLI 不负责安装这些工具——你自己装好，CodeCLI 负责启动�
 | Telegram | `python main.py telegram` | 手机远程控制 |
 | 微信 | `python main.py weixin` | 微信扫码远程控制 |
 | HTTP | `python main.py http` | 外部系统对接 |
-| Tool / LangChain | `python main.py tool` | 嵌入 AI Agent 流水线 |
+| 嵌入式 Tool / LangChain | `create_tool_adapter()` | 进程内 Agent 集成 |
 
-所有通道共用同一套消息处理和命令系统。
+所有 transport 共用消息路由，但能力和投递行为按通道区分。`python main.py tool` 只是生命周期模式，不是独立 RPC 服务。
 
 ## 快速开始
 
@@ -82,6 +82,7 @@ python main.py cli
 4. 设置 `channels.telegram.<name>.enabled=true`，并填写 `botToken`
 5. 若 `chatId` 为空，运行 `python main.py telegram` 后在 120 秒内向 Bot 发送任意消息即可自动发现并写回 `chatId`
 6. 可选：设置 `channels.telegram.<name>.bindToken`（或 `bindTokenEnv`）后，需改为发送 `/bind <token>` 完成绑定，防止发现期间被他人抢先绑定
+7. 如需启用 `/file`，把 `fileTransferPassword` 设置为强且非占位的口令；留空即禁用文件传输
 
 ### 通过微信远程控制
 
@@ -99,9 +100,10 @@ python main.py weixin
 
 ### 通过 HTTP bridge 远程控制
 
-1. 在 `config/codecli.json` 中设置 `channels.http.<name>.enabled=true`，并配置强 `authToken`（不要用 `CHANGE_ME`）
-2. 运行 `python main.py http`（使用 `default_channel.http`）或 `python main.py http:<name>`
-3. POST 消息并轮询事件（模板默认 `127.0.0.1:8787`、`/message`、`/events`；鉴权通过 `X-CodeCLI-Token` 或 `Authorization: Bearer ...`；均可在 config 中调整）：
+1. 在 `config/codecli.json` 中设置 `channels.http.<name>.enabled=true`
+2. 配置强 `authToken`，或配置 `authTokenEnv` 并确保对应环境变量存在；使用内联 token 时须把 `authTokenEnv` 留空
+3. 运行 `python main.py http`（使用 `default_channel.http`）或 `python main.py http:<name>`
+4. POST 消息并轮询事件（模板默认 `127.0.0.1:8787`、`/message`、`/events`；鉴权通过 `X-CodeCLI-Token` 或 `Authorization: Bearer ...`；均可在 config 中调整）：
 
 ```bash
 # 发送一条消息
@@ -117,8 +119,10 @@ curl -sS "http://127.0.0.1:8787/events?sender=alice" \
 
 返回值：`POST /message` 返回 `{"ok": true, "accepted": true, "channel_key": "..."}`；`GET /events` 返回 `{"ok": true, "events": [{"text": "...", ...}]}`（events 会被 drain）。
 
-未消费事件按 sender 受 `maxEventsPerSender` 限制（默认 100，超出丢最旧）。把
-`eventsStorePath` 设为文件路径可让队列跨重启持久化；留空则只保存在内存里。
+未消费事件按 sender 受 `maxEventsPerSender` 限制（默认 100，超出丢最旧）。设置
+`eventsStorePath` 可让队列跨重启持久化；留空则只保存在内存。当前投递属于 best effort：
+内存中的 pending reply、事件队列和临时 sender 注册均有上限，可能因过期、容量压力、
+通道关闭或连续传输失败而被丢弃。
 
 ### 服务器部署
 
@@ -128,15 +132,16 @@ curl -sS "http://127.0.0.1:8787/events?sender=alice" \
 ./start.sh                 # 用配置文件的默认通道
 ```
 
-脚本会先清理残留进程，再用 `nohup` 后台启动，日志写入 `logs/codecli.out`，然后自动 `tail -f` 查看日志。按 Ctrl+C 脱离日志查看，CodeCLI 继续运行。
-
-如果是在共享主机上运行，先检查 `start.sh` 是否符合你的环境。
+这个 Bash/Linux 脚本会用 `nohup` 启动实例，把 PID、Linux 进程启动时间 token 和日志
+写入 `logs/`，并自动 `tail -f logs/codecli.out`。它只会停止本 checkout 记录且 `/proc`
+能核对工作目录、精确 Python argv 和已存启动 token 的进程；身份无法验证时会直接退出，
+不删除 PID 文件，也不启动重复实例。按 Ctrl+C 只退出日志查看，CodeCLI 继续运行。
 
 ## 核心功能
 
 **多会话并行** — 同时运行多个 AI 会话，用 `/use <id>` 切换，用 `/1 text` 直接向指定会话发消息。
 
-**输出清洗** — 自动去除 TUI 边框、ANSI 控制码、spinner 动画。远程通道默认只收到最终有效结果。
+**输出清洗** — 自动去除 TUI 边框、ANSI 控制码、spinner 动画。Telegram 和微信默认静默发送并等待有效结果；HTTP 保留显式请求确认。
 
 **输出模式控制** — `result` 模式（默认）只投递完成结果；`stream` 模式投递增量更新；automatic policy 对测试命令等长任务自动切换为 `stream`。
 
@@ -148,9 +153,12 @@ curl -sS "http://127.0.0.1:8787/events?sender=alice" \
 
 **消息验证门控** — 可选的密码保护，支持 TTL 和启动宽限期。
 
-**LangChain 集成** — 可作为 LangChain Tool 或 LangGraph ToolNode 使用，返回结构化数据，包含 `status_hint`、`next_suggested_commands` 和完整会话状态。
+**LangChain 集成** — 可作为 LangChain Tool 或 LangGraph ToolNode 使用，返回结构化数据，包含 `status_hint`、`next_suggested_commands` 和归一化会话状态。
 
 ## 命令速查
+
+下表只提供摘要。别名、Cursor 高级命令、通道差异和错误行为见
+[完整命令参考](docs/command-reference.md)。
 
 | 分类 | 命令 |
 | --- | --- |
@@ -172,7 +180,7 @@ curl -sS "http://127.0.0.1:8787/events?sender=alice" \
 cp config/codecli.example.json config/codecli.json
 ```
 
-`config/codecli.json` 对所有模式都是必需的。Telegram 和 HTTP 通道必须把对应配置段的 `enabled` 设为 `true` 才会启动（HTTP 还要求 `authToken` 非空；不要保持为 `CHANGE_ME`）。
+`config/codecli.json` 对所有模式都是必需的。Telegram 和 HTTP 通道必须把对应配置段的 `enabled` 设为 `true` 才会启动（HTTP 还要求通过 `authToken` 或 `authTokenEnv` 提供强且非占位的 token）。
 
 `config/codecli.json` 主要配置段：
 
@@ -202,30 +210,32 @@ print(result["reply_text"])
 print(result["active_session"])
 ```
 
-LangGraph `ToolNode` 用 `response_format="content_and_artifact"`。结构化返回字段详见 `CODECLI_TOOL.md`。
+LangGraph `ToolNode` 用 `response_format="content_and_artifact"`。完整结构化返回和
+best-effort 投递限制见[嵌入式 Tool API 契约](CODECLI_TOOL.md)。
+
+## 文档
+
+- [命令参考](docs/command-reference.md) — 命令、别名、路径与通道行为
+- [架构](docs/architecture.md) — 模块职责、数据流与当前限制
+- [嵌入式 Tool API](CODECLI_TOOL.md) — Python/LangChain 契约和返回结构
+- [审计提示词](docs/audit-prompt.md) — 项目专用审查清单
 
 ## 架构
 
-```
-cli_orchestrator/
-├── chat.py              # 所有通道的统一消息处理入口
-├── channels.py          # 通道能力注册中心
-├── manager.py           # 会话生命周期管理
-├── process.py           # PTY 进程控制（pexpect + pyte）
-├── commands/            # 命令路由和处理
-├── chat_features/       # 帮助、路径、文件传输、消息门控
-├── manager_features/    # Watcher、通知、恢复
-├── tools/               # 各工具适配器（claude、cursor、codex…）
-├── telegram_bot.py      # Telegram 长轮询适配
-├── weixin_channel.py    # 微信 API 客户端和消息监控
-├── http_channel.py      # HTTP/JSON 桥适配
-├── langchain_tool.py    # LangChain Tool 封装
-└── protocol.py          # 共享类型和错误模型
-```
-
-所有通道先在 `ChannelRegistry` 注册能力，然后进入共享的 `Chat._handle_message()` 流程。新增通道只需要注册 + 传输适配——不需要改会话管理或进程控制。
+`Chat` 把各通道消息送入共享命令和 session 层，`SessionManager` 负责生命周期与有序通知。
+Provider adapter 会选择 structured headless subprocess（Claude、Cursor、Codex、OpenCode）
+或 PTY transport（主要是 Bash 和自定义命令）。通道能力和现存兼容逻辑详见
+[架构文档](docs/architecture.md)。
 
 ## 开发检查
+
+先安装可选开发工具链：
+
+```bash
+pip install -e ".[dev]"
+```
+
+再运行与改动相关的检查：
 
 ```bash
 python -m compileall cli_orchestrator      # 编译检查
@@ -252,7 +262,8 @@ python -m build
 - `config/codecli.example.json` 是安全的模板，可以提交
 - `logs/` 和 `sessions/` 属于本地运行时数据，不应作为发布内容
 - 消息验证门控为远程通道提供可选的密码保护
-- Tool 通道会绕过消息门控（为程序化调用设计）
+- 嵌入式 Tool API 会绕过消息门控（用于进程内程序化调用）
+- Telegram `fileTransferPassword` 留空即禁用 `/file`；禁止使用 `CHANGE_ME`
 - Claude 会话使用 `--permission-mode acceptEdits` 加显式 `--allowedTools` 白名单
   （`Read,Write,Edit,Glob,Grep,Bash,WebFetch`）启动，而不是 `bypassPermissions`。
   白名单之外的工具仍会触发确认提示，CodeCLI 会把它呈现为 `need_confirmation`。

@@ -19,7 +19,6 @@ AGENTS.md
 sessions/
 config/*
 !config/codecli.example.json
-.planning/
 
 .claude/
 .cursor/

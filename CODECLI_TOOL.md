@@ -1,122 +1,101 @@
-# CodeCLI Tool Mode
+# CodeCLI Embedded Tool API
 
-This document is for agents and tool runtimes that use CodeCLI through the `tool` channel or the LangChain-compatible tool wrapper.
+This document is the public contract for agents that embed CodeCLI through
+`create_tool_adapter()` or the LangChain-compatible wrapper.
 
-## What Tool Mode Is
+## Integration Boundary
 
-CodeCLI exposes the same message handling entrypoint used by CLI and Telegram as a reusable tool interface.
+The supported integration is an in-process Python API:
 
-- Shared entry: `Chat._handle_message()`
-- Tool wrapper: `cli_orchestrator/langchain_tool.py`
-- Local tool runtime: `python main.py tool`
+- Shared message entry: `Chat._handle_message()`
+- Structured adapter: `cli_orchestrator.langchain_tool.create_tool_adapter()`
+- LangChain wrapper: `cli_orchestrator.langchain_tool.create_langchain_tool()`
 
-Tool mode does not change the command system. It only changes how input and output are delivered.
+`python main.py tool` starts an internal lifecycle wait loop. It does not expose IPC, HTTP,
+or stdin JSON, so launching that command in a separate process does not create a callable
+tool service.
 
 ## Key Behavior
 
-- A session is created only by explicit start commands such as `/claude <path>`, `/cursor <path>`, `/cursor-plan <path>`, `/cursor-ask <path>`, `/cursor-resume [chat-id] <path>`, `/cursor-worktree [name] <path>`, `/cursor-model <model> <path>`, `/codex <path>`, `/opencode <path>`, `/bash`, or `/start <tool> --cwd <path>` (or `/start <tool> <path>`)
-- **In tool mode, AI CLI session startup requires an explicit working directory (path).** This applies to `/claude`, `/cursor`, `/cursor-plan`, `/cursor-ask`, `/cursor-resume`, `/cursor-worktree`, `/cursor-model`, `/codex`, `/opencode`, and `/start <tool> --cwd <path>`. Examples: `/claude /workspace/project`, `/cursor-plan /workspace/project`, `/cursor-model gpt-5 /workspace/project`, `/start claude --cwd /workspace/project`. If you omit the path, you will get a clear error message. In CLI and Telegram channels, path remains optional. `/bash` may still use the current default working directory.
-- No previous session is auto-restored on startup, reboot, or stop
-- Tool output is returned as a structured object with `reply_text`, `replies`, `active_session`, and `status_hint`
-- When an active session exists, `active_session` also exposes default/effective output mode and source so a tool caller can see whether the current behavior came from session default, explicit override, or automatic policy
-- Messages that are actually sent to a CLI session are recorded by the message center; when the session turn completes, the turn response is delivered only to the channel that sent that message (no duplicate or missed delivery)
-- Tool mode bypasses the message verification gate so agents are not blocked by password prompts
-- Existing commands like `/send`, `/status`, `/logs`, `/watch`, `/cd`, `/paths` still work
-- `python main.py tool` starts a non-blocking local runtime and does not read stdin for requests
+- Only explicit start commands create sessions: `/claude <path>`, `/cursor <path>`,
+  `/cursor-plan <path>`, `/cursor-ask <path>`, `/cursor-resume [chat-id] <path>`,
+  `/cursor-worktree [name] <path>`, `/cursor-model <model> <path>`, `/codex <path>`,
+  `/opencode <path>`, `/bash`, and `/start ... --cwd <path>`.
+- In Tool mode, every AI CLI start command requires an explicit working directory.
+  `/bash` is the exception and may use the current default directory.
+- Plain text never creates a session implicitly.
+- Sessions are not restored automatically when a new `Chat` or adapter is created.
+- `/stop` interrupts the current task but retains the session.
+- `/exit` and `/reboot` return `UNSUPPORTED_OPERATION` instead of terminating the host.
+- Tool channels bypass the message verification gate.
+- Immediate replies and current state are returned as a structured object. Notifications
+  received outside the request window are buffered in memory and returned in
+  `async_messages` on a later call.
 
-## Recommended Usage Pattern
+Delivery is best effort. Pending responses and asynchronous messages exist only in memory.
+Pending responses have capacity and TTL limits, while `ToolReplyBuffer` currently has no
+capacity or expiry limit; callers should poll often enough to drain it. Process restart or
+channel shutdown loses buffered data. Callers that require durable delivery must persist
+requests/results outside this adapter or wait for a future outbox/ACK contract.
 
-When using CodeCLI as a tool, follow this flow:
+## Recommended Flow
 
-1. Start a session with an **explicit path** for AI CLI tools (required in tool mode), e.g. `/claude /workspace/project`, `/cursor-plan /workspace/project`, `/cursor-model gpt-5 /workspace/project`, `/codex /path/to/repo`, or `/start claude --cwd /workspace/project`. Optionally set default dir first with `/cd <path>`.
-2. Send normal task messages after the session exists.
-3. Use `/status`, `/output`, `/logs`, `/watch` as needed.
-4. When done, use `/stop` to interrupt the current task, `/kill` to destroy a session, or `/stopall` to interrupt all managed tasks. Embedded tool mode does not support terminating the host process with `/exit` or rebooting with `/reboot`.
+1. Start an AI CLI session with an explicit path, for example
+   `/claude /workspace/project` or `/start codex --cwd /workspace/project`.
+2. Send the task as plain text or `/send ...`.
+3. Inspect progress with `/status`, `/output`, `/logs`, or `/watch`.
+4. Use `/stop` to interrupt work, `/kill <id>` to destroy a session, or `/stopall` to
+   interrupt all managed work.
 
-If no active session exists, plain text input will not create one automatically. If you start an AI CLI session without a path in tool mode, including the Cursor advanced start commands, the tool will return an error asking you to supply the working directory.
+Setting `/cd <path>` changes the default working directory but does not remove the explicit
+path requirement for AI CLI starts in Tool mode.
 
-## LangChain Example
-
-```python
-from cli_orchestrator import create_langchain_tool
-
-codecli_tool = create_langchain_tool(response_format="content")
-
-print(codecli_tool.invoke({"message": "/claude /workspace/codecli"})["active_session"])
-print(codecli_tool.invoke({"message": "Review this project and summarize risks."})["status_hint"])
-print(codecli_tool.invoke({"message": "/status"})["reply_text"])
-```
-
-For LangChain Agent / LangGraph `ToolNode`, prefer the official content + artifact mode:
-
-```python
-from cli_orchestrator import create_langchain_tool
-
-codecli_tool = create_langchain_tool(
-    response_format="content_and_artifact",
-)
-
-# Direct invoke returns content only; the full structured payload is attached as artifact
-# when the tool is executed inside an agent / graph runtime.
-print(codecli_tool.invoke({"message": "/status"}))
-```
-
-## Adapter Example
+## Direct Adapter
 
 ```python
 from cli_orchestrator import create_tool_adapter
 
 adapter = create_tool_adapter()
 
-print(adapter.invoke("/codex /workspace/codecli"))
-print(adapter.invoke("Add tests for the latest change.")["status_hint"])
+started = adapter.invoke("/codex /workspace/codecli")
+print(started["action"], started["active_session"])
+
+sent = adapter.invoke("Add focused tests for the latest change.")
+print(sent["status_hint"])
+
 print(adapter.invoke("/logs 40")["reply_text"])
 print(adapter.invoke("/stop")["reply_text"])
 ```
 
-## Config Expectations
+## LangChain
 
-`config/codecli.json` controls default startup mode.
+LangChain is optional. Install it separately before creating a LangChain tool.
 
-```json
-{
-  "default_channel": {
-    "default": "tool",
-    "chat": "brain_agent"
-  }
-}
+```python
+from cli_orchestrator import create_langchain_tool
+
+codecli_tool = create_langchain_tool(response_format="content")
+result = codecli_tool.invoke({"message": "/claude /workspace/codecli"})
+print(result["reply_text"])
 ```
 
-Supported default values:
+For LangChain Agent or LangGraph `ToolNode`, use content plus artifact mode:
 
-- `cli`
-- `codecli`
-- `telegram`
-- `tool`
-- `http`
-- `http:<name>` (e.g. `http:ops_bridge`)
-- `weixin`
-- `weixin:<name>` (e.g. `weixin:user_weixin`)
+```python
+codecli_tool = create_langchain_tool(response_format="content_and_artifact")
+```
 
-## Constraints For Agents
+In this mode, tool content is `reply_text` (falling back to `status_hint`) and the full
+structured payload is attached as the artifact. A direct LangChain `invoke()` may expose
+content only, depending on the runtime.
 
-- Do not assume a session already exists
-- Do not rely on automatic restoration after restart or reboot
-- Prefer explicit startup commands before task prompts
-- Prefer `create_tool_adapter()` when you need a structured Python dict on every direct call
-- Use `create_langchain_tool(response_format="content")` for backwards-compatible structured direct `invoke()`
-- Use `create_langchain_tool(response_format="content_and_artifact")` for LangChain / LangGraph runtimes that support tool artifacts
-- Expect structured tool payloads; `reply_text` is the human-readable summary and `active_session` carries current state plus output-policy visibility fields
-- Use `kind` and `action` for deterministic branching in the agent loop
-- Use `status_hint` as a keep-alive signal when the underlying CLI may continue running for a long time
-- Use `next_suggested_commands` as the default shortlist for the next tool call; it is state-aware and changes for `need_confirmation`, `waiting_input`, `completed`, and other session states
-- Tool mode does not require `/auth <password>` even if other channels enable message verification
-- Expect `async_messages` for messages that arrive after the immediate request window
-- Prefer `active_session.session_state` and `active_session.turn_state` when you need more stable branching than the legacy `state` field alone
+When `ToolRuntime.stream_writer` is available, CodeCLI emits input length and action/state
+metadata; it does not stream the raw input text. The returned payload still includes the
+original `input`, so callers must treat artifacts as potentially sensitive.
 
-## Structured Response Shape
+## Structured Response
 
-This is the payload returned by `create_tool_adapter()` and by `create_langchain_tool(response_format="content")`:
+`create_tool_adapter()` and `response_format="content"` return this shape:
 
 ```json
 {
@@ -132,86 +111,99 @@ This is the payload returned by `create_tool_adapter()` and by `create_langchain
   "active_session": {
     "session_id": 1,
     "tool": "claude",
-    "cwd": "/workspace",
+    "cwd": "/workspace/project",
     "running": true,
-    "state": "idle",
-    "session_state": "ready",
-    "turn_state": "completed",
-    "display_text": "ready",
+    "state": "starting",
+    "session_state": "busy",
+    "turn_state": "running",
+    "display_text": "starting",
     "last_output_preview": "",
     "default_output_mode": "result",
     "default_output_source": "default",
     "default_output_rule": null,
-    "effective_output_mode": "stream",
-    "effective_output_source": "automatic",
-    "effective_output_rule": "builtin:test_command"
+    "effective_output_mode": "result",
+    "effective_output_source": "default",
+    "effective_output_rule": null
   },
-  "status_hint": "Session 1 is idle. The request was accepted; poll with /status, /output, /logs, or /watch if you need more progress.",
-  "next_suggested_commands": ["/status", "/output", "/logs 50"],
-  "next_suggested_reason": "A new session was just created, so the next best step is to inspect readiness or early output.",
+  "status_hint": "Session 1 is starting. The request was accepted; poll with /status, /output, /logs, or /watch if you need more progress.",
+  "next_suggested_commands": ["/status", "/output", "/logs 50", "/watch"],
+  "next_suggested_reason": "The active session is still running, so status, output, logs, or watch help track progress without interrupting it.",
   "gate_bypassed": true,
   "error": null
 }
 ```
 
-When the last tool call failed (e.g. session not found, not running), `status` is `"error"`, `ok` is `false`, and `error` is a structured object with `code`, `category`, `message`, `retryable`, and optional `provider` / `provider_code` (see `cli_orchestrator/protocol.AgentError`). Do not infer failure from `reply_text` alone.
+`active_session` is a normalized state subset, not the complete internal `SessionInfo`.
+Use `session_state` and `turn_state` for branching; `state` remains for compatibility.
 
-When you use `create_langchain_tool(response_format="content_and_artifact")`:
+On failure, `ok` is `false`, `status` is `"error"`, and `error` follows
+`cli_orchestrator.protocol.AgentError`:
 
-- Tool content is `reply_text` (or `status_hint` when `reply_text` is empty)
-- The full structured payload above is returned as the tool artifact
-- If LangChain provides runtime metadata, artifact will also include `langchain_runtime.tool_call_id` and simple availability flags for context/state/store
-
-`status_hint` is especially important after startup or message dispatch, because the external CLI may keep working after the tool call returns.
-`next_suggested_commands` gives the agent a small deterministic shortlist for the next turn.
-`next_suggested_reason` explains why that shortlist is the current best follow-up.
-`default_output_source` / `effective_output_source` keep the coarse source (`default`, `session`, `explicit`, `automatic`), while `*_output_rule` carries the specific automatic rule name when one matched.
-
-Common `action` values include `start_session`, `send_message`, `inspect_session`, `inspect_output`, `inspect_logs`, `set_workdir`, `stop_session`, and `stop_all_sessions`.
-When a session is waiting for confirmation, the shortlist typically starts with `/y` and `/n`. When a session is waiting for input or has completed, the shortlist shifts toward the next task, logs, or stop commands.
-
-## Example Coverage
-
-This document is the source of truth for the public tool-mode contract.
-Use the inline snippets here as the portable examples for embedding CodeCLI in agents and tool runtimes.
-
-## Good Examples
-
-Tool mode requires an explicit path when starting an AI CLI session:
-
-```text
-/claude /workspace/project
-Inspect the test failures and propose a fix.
-/status
+```json
+{
+  "code": "SESSION_NOT_FOUND",
+  "category": "session",
+  "message": "Session 99 not found.",
+  "retryable": false,
+  "provider": null,
+  "provider_code": null,
+  "details": {}
+}
 ```
 
-Or with `/start` and `--cwd`:
+Do not infer failure from `reply_text`.
+
+## Action And Kind
+
+Session-creating commands, including `/bash` and Cursor advanced starts, return
+`action="start_session"` and `kind="mutation"`. Common actions include:
+
+- `start_session`, `restart_session`, `send_message`
+- `inspect_session`, `inspect_output`, `inspect_logs`
+- `configure_output_mode`, `set_workdir`, `update_paths`
+- `stop_session`, `stop_all_sessions`, `reboot`
+
+Unknown or uncategorized slash commands use `action="command"` and `kind="command"`.
+`next_suggested_commands` is state-aware. When no session exists, start suggestions include
+an explicit `<path>` placeholder so they remain valid under Tool mode rules.
+
+## Output Policy Fields
+
+`default_output_source` and `effective_output_source` use the coarse values `default`,
+`session`, `explicit`, and `automatic`. `*_output_rule` identifies the matching built-in or
+configured automatic rule. Precedence is:
 
 ```text
-/start python -m http.server --cwd /tmp
-/logs 20
-/stop
+per-message /send --output > session /mode > automatic policy > result
 ```
 
-Or a Bash session that intentionally uses the current default working directory:
+`/watch` remains a separate explicit subscription.
 
-```text
-/cd /workspace/project
-/bash
-pwd
-```
+## Configuration
 
-## Bad Examples
+`config/codecli.json` is required because each adapter creates a normal `Chat` instance.
+The adapter reads provider paths, output policy, and other shared settings, but
+`default_channel.default` does not need to be `tool`; direct `adapter.invoke()` calls use
+the Tool channel explicitly. Do not launch `python main.py tool` expecting a standalone
+request endpoint.
+
+## Invalid Examples
 
 ```text
 Fix this repository.
 ```
 
-Reason: no session exists yet.
+No active session exists, and plain text does not create one.
+
+```text
+/claude
+```
+
+AI CLI starts require an explicit path in Tool mode.
 
 ```text
 /reboot
 Continue where you left off.
 ```
 
-Reason: embedded tool mode does not support rebooting the host runtime, and reboot does not restore prior sessions.
+Embedded Tool mode cannot reboot the host and does not auto-restore sessions.
