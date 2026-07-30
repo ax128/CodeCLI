@@ -2187,6 +2187,26 @@ def test_file_command_requires_password_configuration(tmp_path: Path):
     assert replies[-1] == "fileTransferPassword is not configured for this Telegram chat."
 
 
+def test_file_command_rejects_placeholder_password(tmp_path: Path):
+    chat, _ = make_chat(tmp_path)
+    chat.cfg["channels"]["telegram"]["brain_agent"] = {
+        "enabled": True,
+        "fileTransferPassword": "CHANGE_ME",
+    }
+    replies = []
+
+    chat._handle_command(
+        "/file demo.md CHANGE_ME",
+        "telegram:brain_agent",
+        replies.append,
+        is_tg=True,
+    )
+
+    assert replies[-1] == (
+        "fileTransferPassword must be changed from the CHANGE_ME placeholder."
+    )
+
+
 def test_file_command_requires_ready_telegram_bot(tmp_path: Path):
     chat, _ = make_chat(tmp_path)
     doc = tmp_path / "demo.md"
@@ -2792,7 +2812,11 @@ def test_handle_tool_message_returns_structured_payload_and_bypasses_gate(tmp_pa
     assert result["gate_bypassed"] is True
     assert result["replies"] == ["Online. 0 sessions, 0 running."]
     assert result["active_session"] is None
-    assert result["next_suggested_commands"] == ["/claude", "/codex", "/help"]
+    assert result["next_suggested_commands"] == [
+        "/claude <path>",
+        "/codex <path>",
+        "/help",
+    ]
     assert "system is reachable" in result["next_suggested_reason"].lower()
 
 
@@ -2942,7 +2966,7 @@ def test_tool_adapter_returns_langchain_compatible_tool(tmp_path: Path, monkeypa
     assert result["action"] == "healthcheck"
     assert result["reply_text"] == "Online. 0 sessions, 0 running."
     assert result["gate_bypassed"] is True
-    assert runtime.events[0].startswith("CodeCLI received input:")
+    assert runtime.events[0] == "CodeCLI received input (5 chars)"
     assert any("action=healthcheck" in event for event in runtime.events)
     assert result["langchain_runtime"]["tool_call_id"] is None
 
@@ -3010,7 +3034,7 @@ def test_tool_adapter_supports_content_and_artifact_mode_with_runtime_metadata(t
         "has_state": True,
         "has_store": True,
     }
-    assert runtime.events[0].startswith("CodeCLI received input:")
+    assert runtime.events[0] == "CodeCLI received input (5 chars)"
 
 
 def test_real_langchain_tool_exposes_message_schema_and_structured_content_mode(tmp_path: Path):
@@ -3115,7 +3139,11 @@ def test_tool_error_suggests_help_and_start(tmp_path: Path):
     result = chat.handle_tool_message_structured("/use 99")
 
     assert result["status"] == "error"
-    assert result["next_suggested_commands"] == ["/help", "/claude"]
+    assert result["next_suggested_commands"] == [
+        "/claude <path>",
+        "/codex <path>",
+        "/help",
+    ]
     assert "looks unsuccessful" in result["next_suggested_reason"].lower()
 
 
@@ -3773,8 +3801,10 @@ def test_help_cli_shows_common_commands_and_points_to_cursor_topic(tmp_path: Pat
 
     assert replies
     text = replies[-1]
+    assert "Commands that show [id] can target a session" in text
+    assert "All commands support [id]" not in text
     assert "Start:  /claude /cursor /codex /opencode /bash [cwd]" in text
-    assert "Send:   /1 text | /2 text | direct text | /send [#id] [--output result|stream] text | /send <id> -- text" in text
+    assert "Send:   /1 text | /2 text | direct text | /send [id|#id] [--output result|stream] text | /send <id> -- text" in text
     assert "Mode:   /mode [id] [result|stream] — session 默认 output mode" in text
     assert "Owner:  /owner [id] | /claim [id] | /handoff [id]" in text
     assert "More:   /help cursor" in text
@@ -3818,7 +3848,7 @@ def test_help_tg_shows_common_commands_and_cursor_topic(tmp_path: Path):
     assert replies
     text, kwargs = replies[-1]
     assert kwargs["parse_mode"] == "HTML"
-    assert "<code>/send [#id] [--output result|stream] text</code> - 发送消息" in text
+    assert "<code>/send [id|#id] [--output result|stream] text</code> - 发送消息" in text
     assert "<code>/send &lt;id&gt; -- text</code>" in text
     assert "<code>/mode [id] [result|stream]</code> - 查看或设置 session 默认 output mode" in text
     assert "<code>/owner [id]</code> - 查看当前 owner / result-owner" in text
@@ -3843,7 +3873,7 @@ def test_help_weixin_shows_compact_mobile_commands(tmp_path: Path):
     assert kwargs == {}
     assert "微信常用命令" in text
     assert "启动: /claude [cwd] | /codex [cwd] | /cursor [cwd]" in text
-    assert "发送: 直接发文本 | /1 text | /2 text | /send [#id] text | /send <id> -- text" in text
+    assert "发送: 直接发文本 | /1 text | /2 text | /send [id|#id] text | /send <id> -- text" in text
     assert "说明: 微信默认静默发送，只在完成/确认节点回结果" in text
     assert "更多: /help cursor" in text
     assert "Mode:" not in text

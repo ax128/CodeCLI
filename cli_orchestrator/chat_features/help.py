@@ -51,7 +51,7 @@ class ChatHelpMixin:
             "<code>/2 text</code> - 发到会话2\n"
             "<code>/y /a [id]</code> - 确认(y)\n"
             "<code>/n /q [id]</code> - 拒绝(n)\n"
-            "<code>/send [#id] [--output result|stream] text</code> - 发送消息\n"
+            "<code>/send [id|#id] [--output result|stream] text</code> - 发送消息\n"
             "<code>/send &lt;id&gt; -- text</code> - 发到指定会话（消除数字歧义）\n"
             "<code>/mode [id] [result|stream]</code> - 查看或设置 session 默认 output mode\n"
             "<code>/enter [id]</code> - 回车\n"
@@ -102,7 +102,7 @@ class ChatHelpMixin:
         reply_fn(
             "微信常用命令\n"
             "启动: /claude [cwd] | /codex [cwd] | /cursor [cwd]\n"
-            "发送: 直接发文本 | /1 text | /2 text | /send [#id] text | /send <id> -- text\n"
+            "发送: 直接发文本 | /1 text | /2 text | /send [id|#id] text | /send <id> -- text\n"
             "查看: /s [id] | /o [id] | /l | /watch [id]\n"
             "确认: /y [id] | /n [id] | /enter [id] | /i [id]\n"
             "管理: /use id | /stop [id] | /kill <id>\n"
@@ -148,12 +148,12 @@ class ChatHelpMixin:
             )
             verify_hint = f"Verify: {self._get_message_gate_prefix()} <password> - access lasts {ttl_text} after verification\n"
         reply_fn(
-            "All commands support [id] to target a specific session.\n"
+            "Commands that show [id] can target a session; omit it to use the active session.\n"
             "Start:  /claude /cursor /codex /opencode /bash [cwd]\n"
             "        /bash [cwd] [cmd] — Bash 终端（可附带初始命令）\n"
             "        (Tool mode requires path: e.g. /claude <path> or /start claude --cwd <path>)\n"
             f"{verify_hint}"
-            "Send:   /1 text | /2 text | direct text | /send [#id] [--output result|stream] text | /send <id> -- text\n"
+            "Send:   /1 text | /2 text | direct text | /send [id|#id] [--output result|stream] text | /send <id> -- text\n"
             "        Telegram 默认静默发送，等待 turn 完成/确认节点回结果；CLI / Tool 仍立即回 [session N] sent\n"
             "Mode:   /mode [id] [result|stream] — session 默认 output mode\n"
             "        precedence: per-message override > session default > automatic policy > result\n"

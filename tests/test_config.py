@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 import pytest
 
@@ -12,6 +13,19 @@ from cli_orchestrator.config import (
     load_output_policy_rules,
     load_weixin_channel_config,
 )
+
+
+def test_example_config_uses_safe_placeholders():
+    config_path = Path(__file__).parents[1] / "config" / "codecli.example.json"
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+
+    http_config = config["channels"]["http"]["ops_bridge"]
+    telegram_config = config["channels"]["telegram"]["agent"]
+    assert http_config["authToken"] == "CHANGE_ME"
+    assert http_config["authTokenEnv"] == ""
+    assert telegram_config["fileTransferPassword"] == ""
+    assert config["cli_path"]["bash"] == "bash"
+    assert config["worked_path"] == []
 
 
 def test_load_cli_paths_returns_empty_dict_for_non_mapping(tmp_path):

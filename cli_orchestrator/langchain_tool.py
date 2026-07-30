@@ -64,7 +64,7 @@ class CodeCLIToolAdapter:
 
             writer = getattr(runtime, "stream_writer", None) if runtime is not None else None
             if callable(writer):
-                writer(f"CodeCLI received input: {message[:120]}")
+                writer(f"CodeCLI received input ({len(message)} chars)")
 
             result = adapter.invoke(message)
 

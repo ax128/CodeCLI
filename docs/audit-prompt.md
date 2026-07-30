@@ -5,11 +5,11 @@
 ## 审计边界与事实基线
 
 - 仓库语言与运行时：Python `>=3.10`
-- 核心依赖：`aiohttp>=3.9`、`pexpect>=4.9`、`pyte>=0.8`
-- 当前锁定版本：`aiohttp 3.13.4`、`pexpect 4.9.0`、`pyte 0.8.2`（以 `requirements.lock` 为准）
+- 核心运行依赖与版本范围：以 `pyproject.toml` 和 `requirements.txt` 为准
+- 可复现运行依赖：以 `requirements.lock` 的当前精确版本为准
 - 构建与打包：`setuptools>=68`、`wheel`
-- 测试与质量工具：`pytest`、`mypy`、`python -m compileall`、`python -m pip check`
-- CI 现状：当前快照中 **未检测到** GitHub Actions、GitLab CI、Jenkins、tox、nox 等 CI 配置
+- 测试与质量工具：`pytest`、`pytest-asyncio`、`pytest-cov`、`mypy`、`python -m compileall`、`python -m pip check`
+- CI：检查当前快照是否有自动化配置；没有 CI 本身不是缺陷，关键是文档不得宣称不存在的质量门禁
 - 外部集成：本地 AI CLI 可执行文件、Telegram Bot API、WeChat `ilinkai.weixin.qq.com` HTTP API、本地 HTTP bridge、LangChain tool wrapper、本地文件系统
 
 ## 建议优先阅读文件
@@ -39,8 +39,10 @@
 - `cli_orchestrator/protocol.py`
 - `config/codecli.example.json`
 - `README.md`
+- `README_CN.md`
 - `CODECLI_TOOL.md`
 - `docs/architecture.md`
+- `docs/command-reference.md`
 - `tests/`
 
 ## 功能模块地图
@@ -52,7 +54,7 @@
 | 命令分发层 | `cli_orchestrator/command_dispatch.py`, `cli_orchestrator/commands/*` | slash 命令解析、provider/session/workspace/system 路由 | 高 |
 | 路径/文件/帮助特性 | `cli_orchestrator/chat_features/*` | `/cat`、`/file`、worked_path、help、message gate、provider 启动辅助 | 高 |
 | 会话管理 | `cli_orchestrator/manager.py`, `cli_orchestrator/manager_features/*` | session 生命周期、watch、notify、restore、事件队列 | 极高 |
-| 进程与协议包装 | `cli_orchestrator/process.py`, `cli_orchestrator/detector.py`, `cli_orchestrator/parsers/*` | PTY 控制、JSON stream 会话、状态识别、协议过渡层 | 极高 |
+| 进程与协议包装 | `cli_orchestrator/process.py`, `cli_orchestrator/detector.py`, `cli_orchestrator/parsers/*` | PTY 控制、JSON stream 会话、状态识别，以及尚未接入生产链路的预备 parser | 极高 |
 | Provider 适配层 | `cli_orchestrator/tools/*`, `cli_orchestrator/adapters.py` | Claude/Cursor/Codex/OpenCode/Bash 的命令、状态、输入策略 | 极高 |
 | 配置与持久化 | `cli_orchestrator/config.py`, `cli_orchestrator/store.py`, `cli_orchestrator/io_utils.py` | 配置解析、session 文件、原子写、日志 tail、snapshot | 高 |
 | 协议与模型 | `cli_orchestrator/protocol.py`, `cli_orchestrator/models.py`, `cli_orchestrator/logger.py` | 错误模型、事件模型、状态机、日志规范 | 高 |
@@ -80,11 +82,13 @@ CodeCLI 是一个基于 Python 3.10+ 的多通道终端 AI CLI 编排器，用�
 
 ### 2. 配置与运行时数据
 
-涉及文件：`cli_orchestrator/config.py`、`config/codecli.example.json`、`config/codecli.json`、`requirements.txt`、`requirements.lock`、`pyproject.toml`
+涉及文件：`cli_orchestrator/config.py`、`config/codecli.example.json`、`requirements.txt`、`requirements.lock`、`pyproject.toml`
+
+不要读取或引用操作者真实的 `config/codecli.json`；若用户明确授权检查，只报告脱敏后的类型和结构。
 
 - 业务逻辑正确性：核对 `default_channel`、`channels.*`、`security.verification`、`cli_path`、`output_policy.rules`、`worked_path` 的默认值与实现消费方式是否一致。
 - 异常与错误处理：检查超大配置、非法 JSON、非 object 根、占位值 `CHANGE_ME`、非法端口、非法 path、非法规则 selector 是否 fail-closed。
-- 输入校验：重点验证 `authTokenEnv`、`botTokenEnv`、`passwordEnv`、`messagePath`、`eventsPath`、`commandMode`、`template` 等字段的类型、归一化与空值处理。
+- 输入校验：重点验证 `authTokenEnv`、`botToken`、`bindTokenEnv`、`passwordEnv`、`messagePath`、`eventsPath`、`commandMode`、`template` 等字段的类型、归一化与空值处理。
 - 安全性：确认敏感配置优先从环境变量读取，不会被写回文档、日志或错误文本；检查启用 HTTP/Telegram file transfer 时占位密钥是否会被拒绝。
 - 资源管理：审计配置写回是否原子、是否存在并发覆盖、是否会把运行态脏数据长久写入配置文件。
 
@@ -182,18 +186,18 @@ CodeCLI 是一个基于 Python 3.10+ 的多通道终端 AI CLI 编排器，用�
 
 涉及文件：`cli_orchestrator/http_channel.py`
 
-- 业务逻辑正确性：检查 `/message` 与 `/events` 路由、sender 级 channel key、reply callback、event drain/persist/reload 是否闭环。
+- 业务逻辑正确性：检查 `/message` 与 `/events` 路由、sender 级 channel key、reply callback、event drain/persist/reload，以及 sender 逐出是否闭环。
 - 异常与错误处理：核对 body 解析错误、认证失败、`on_message` 抛错、events store 读写失败、public bind 地址下的启动/关闭行为。
 - 输入校验：必须检查 `Content-Length`、UTF-8、JSON object、sender/text 非空、query sender、custom field 名称、event 长度与事件数量上限。
 - 安全性：重点审查 `X-CodeCLI-Token` / `Authorization: Bearer` 校验是否覆盖所有入口，是否使用常量时间比较，错误响应是否泄露内部实现。
-- 资源管理：检查 `_events`、`_dropped_events`、持久化文件、每 sender 的事件上限和多线程锁使用，防止内存/磁盘持续膨胀。
+- 资源管理：检查 `_events`、`_dropped_events`、持久化文件、每 sender 的事件上限、临时 sender TTL/容量逐出和多线程锁使用；逐出不得静默删除仍待消费事件。
 
 ### 13. WeChat 登录与消息通道
 
 涉及文件：`cli_orchestrator/weixin_channel.py`、`cli_orchestrator/weixin_auth.py`、`cli_orchestrator/weixin_login.py`
 
 - 业务逻辑正确性：审查二维码获取、扫码确认、token/account_id 写回配置、长轮询 getUpdates、context token 缓存、按用户回包的完整链路。
-- 异常与错误处理：检查二维码过期刷新、登录超时、session expired、API timeout、send_message 非 200、monitor task cancel、网络异常后的恢复逻辑。
+- 异常与错误处理：检查二维码过期刷新、登录超时、session expired、API timeout、send_message 非 200、monitor task cancel、网络异常后的恢复逻辑；transport callback 失败必须回传到 pending/retry，而不是只记录日志。
 - 输入校验：核对 `base_url`、token、account_id、state_dir、返回 JSON 字段、消息 item 类型、context token 为空等边界。
 - 安全性：重点检查 WeChat token/account_id 的保存方式、context token 复用、伪造 from_user_id/context_token 导致串话或越权回包的可能性。
 - 资源管理：确认 aiohttp `ClientSession`、monitor task、sync buf 文件、context token LRU、backoff/retry 不会造成句柄泄漏或无限增长。
@@ -253,7 +257,7 @@ CodeCLI 是一个基于 Python 3.10+ 的多通道终端 AI CLI 编排器，用�
 数据持久化(buffer/log/tui snapshot/session preview)
   ↓ 检查点：delta baseline、per-turn output、日志截断、snapshot 清理是否一致
 响应返回(watcher -> state change -> turn complete -> channel delivery)
-  ↓ 检查点：是否重复通知、是否投递到错误通道、是否出现旧内容回放、stream/result 策略是否生效
+  ↓ 检查点：pending 必须与稳定 turn identity 绑定；重试不得消费下一 turn 的 pending；检查重复通知、错通道、旧内容回放和 stream/result 策略
 ```
 
 ### 链路 3：HTTP 远程桥接入与结果回投
@@ -281,6 +285,7 @@ CodeCLI 是一个基于 Python 3.10+ 的多通道终端 AI CLI 编排器，用�
 
 - `Chat.send_to_session()` 与 `SessionManager._watch()` 之间的 baseline 竞态，可能导致旧输出回放或错配 reply。
 - `_pending_sends`、`_session_ownership`、`_active`、tool reply buffer、HTTP event queue、watch subscriber 集合的并发读写是否有锁保护缺口。
+- HTTP `ThreadingHTTPServer` 的 request thread 与 async/channel loop 是否并发读写 sender 注册、ownership 和 event map；锁是否覆盖复合操作。
 - 单事件队列同时承载 notify / turn / watch 时，顺序保证是否在所有异常路径下仍成立。
 - WeChat monitor、HTTP worker thread、tool loop thread 与主 asyncio loop 的交互是否会引入交叉线程状态污染。
 
@@ -312,7 +317,8 @@ CodeCLI 是一个基于 Python 3.10+ 的多通道终端 AI CLI 编排器，用�
 
 - 通道能力隔离失真：Telegram 特有能力被 remote/tool/cli 误继承，造成 parse mode 注入、quiet ack 丢失或文件发送越权。
 - output policy / stream-result 策略失真：automatic policy、session default、per-message override 优先级一旦错误，会直接影响结果投递与用户感知。
-- 会话结果归属失真：ownership + pending send + turn-complete 去重逻辑一旦出错，会把 A 通道的结果发给 B 通道。
+- 会话结果归属失真：ownership + pending send + turn-complete 去重逻辑一旦出错，会把 A 通道的结果发给 B 通道；pending 若只按 session 而非 turn 绑定，重试还可能把旧请求关联到下一 turn。
+- 临时 sender 逐出失真：HTTP sender / WeChat user 若仍有 active session、pending result 或未消费事件，不得仅因容量或 idle TTL 被注销。
 - `/file` 与 `/cat` 的路径校验一旦失败，远程用户可读取或发送不在允许目录内的文件。
 - public HTTP bind (`0.0.0.0` / `::`) 配合弱 token 时，会把本地 AI CLI 会话暴露成远程控制面。
 
@@ -373,5 +379,5 @@ CodeCLI 是一个基于 Python 3.10+ 的多通道终端 AI CLI 编排器，用�
 
 - 以当前源码为主，不要凭 README 推断实现。
 - 至少交叉验证 `chat.py`、`manager.py`、`process.py`、`tools/*`、`http_channel.py`、`chat_features/files.py`、`chat_features/message_gate.py`、`telegram_bot.py`、`weixin_*`、`tests/`。
-- 若运行测试，请优先关注这些测试簇：`tests/test_chat_commands.py`、`tests/test_process_and_logging.py`、`tests/test_manager_restore.py`、`tests/test_http_channel_security.py`、`tests/test_tool_runtime.py`、`tests/test_telegram_bot.py`、`tests/test_weixin_channel.py`、`tests/test_robustness.py`。
+- 若运行测试，默认只运行与发现或改动直接相关的测试文件/用例；执行仓库全量测试前先取得明确授权。优先测试簇包括：`tests/test_chat_commands.py`、`tests/test_process_and_logging.py`、`tests/test_manager_restore.py`、`tests/test_http_channel_security.py`、`tests/test_tool_runtime.py`、`tests/test_telegram_bot.py`、`tests/test_weixin_channel.py`、`tests/test_robustness.py`。
 - 审计重点不是代码风格，而是行为正确性、安全性、并发一致性、恢复可靠性和资源回收。

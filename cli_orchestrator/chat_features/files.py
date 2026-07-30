@@ -375,6 +375,15 @@ class ChatFileMixin:
                 category=AgentErrorCategory.CONFIG,
             )
             return
+        if password == "CHANGE_ME":
+            self._command_error(
+                channel_key,
+                reply_fn,
+                "fileTransferPassword must be changed from the CHANGE_ME placeholder.",
+                code=AgentErrorCode.CONFIG_ERROR.value,
+                category=AgentErrorCategory.CONFIG,
+            )
+            return
 
         if len(parts) == 4:
             alias, subpath, password_arg = parts[1], parts[2], parts[3]

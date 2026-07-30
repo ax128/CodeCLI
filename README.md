@@ -38,9 +38,9 @@ CodeCLI does not install these tools — you install them yourself, and CodeCLI 
 | Telegram | `python main.py telegram` | Remote control from your phone |
 | WeChat | `python main.py weixin` | Remote control via WeChat (QR login) |
 | HTTP | `python main.py http` | API bridge for external systems |
-| Tool / LangChain | `python main.py tool` | Embed in AI agent pipelines |
+| Embedded Tool / LangChain | `create_tool_adapter()` | In-process agent integration |
 
-All channels share the same message handler and command system.
+All transports use the shared message router, with channel-specific capabilities and delivery behavior. `python main.py tool` is a lifecycle mode, not a standalone RPC service.
 
 ## Quick Start
 
@@ -82,6 +82,7 @@ Review this project and list potential issues
 4. Set `channels.telegram.<name>.enabled=true` and configure `botToken`
 5. If `chatId` is empty, run `python main.py telegram` and send any message to the bot within 120s — CodeCLI discovers and saves the chat ID
 6. Optional: set `channels.telegram.<name>.bindToken` (or `bindTokenEnv`) to require sending `/bind <token>` instead, so a third party can't bind the bot first during discovery
+7. To enable `/file`, set `fileTransferPassword` to a strong non-placeholder value; an empty value disables file transfer
 
 ### Remote via WeChat
 
@@ -99,9 +100,10 @@ Note: the WeChat channel is text-only (no images/files/voice).
 
 ### Remote via HTTP bridge
 
-1. In `config/codecli.json`, set `channels.http.<name>.enabled=true` and set a strong `authToken` (not `CHANGE_ME`)
-2. Run `python main.py http` (uses `default_channel.http`) or `python main.py http:<name>`
-3. POST messages and poll events (default template uses `127.0.0.1:8787`, `/message`, `/events`; auth via `X-CodeCLI-Token` or `Authorization: Bearer ...`):
+1. In `config/codecli.json`, set `channels.http.<name>.enabled=true`
+2. Configure either a strong inline `authToken` or an `authTokenEnv` whose environment variable is set; leave `authTokenEnv` empty when using the inline token
+3. Run `python main.py http` (uses `default_channel.http`) or `python main.py http:<name>`
+4. POST messages and poll events (default template uses `127.0.0.1:8787`, `/message`, `/events`; auth via `X-CodeCLI-Token` or `Authorization: Bearer ...`):
 
 ```bash
 # Send one message
@@ -118,8 +120,10 @@ curl -sS "http://127.0.0.1:8787/events?sender=alice" \
 Responses: `POST /message` returns `{"ok": true, "accepted": true, "channel_key": "..."}` and `GET /events` returns `{"ok": true, "events": [{"text": "...", ...}]}`.
 
 Undelivered events are capped per sender by `maxEventsPerSender` (default 100; oldest are
-dropped once the cap is hit). Set `eventsStorePath` to a file path to also persist the
-queue across restarts; leave it empty to keep events in memory only.
+dropped once the cap is hit). Set `eventsStorePath` to persist the queue across restarts;
+leave it empty for memory-only events. Delivery is best effort: in-memory pending replies,
+event queues, and ephemeral sender registrations are bounded and may be discarded after
+expiry, capacity pressure, channel shutdown, or repeated transport failure.
 
 ### Server Deployment
 
@@ -129,9 +133,11 @@ queue across restarts; leave it empty to keep events in memory only.
 ./start.sh                 # Use default channel from config
 ```
 
-The script kills any leftover CodeCLI processes, starts a new instance with `nohup`, writes logs to `logs/codecli.out`, and tails the log. Press Ctrl+C to detach — CodeCLI keeps running.
-
-On shared hosts, review `start.sh` before using it as-is.
+The Bash/Linux script starts a new instance with `nohup`, writes its PID plus Linux
+process-start token under `logs/`, and tails `logs/codecli.out`. It only stops the process
+recorded by this checkout when `/proc` confirms its working directory, exact Python argv,
+and stored start token. If identity cannot be verified, the script exits without deleting
+the PID file or starting a duplicate. Press Ctrl+C to detach; CodeCLI keeps running.
 
 ## Key Features
 
@@ -149,9 +155,12 @@ On shared hosts, review `start.sh` before using it as-is.
 
 **Message verification gate** — Optional password protection with configurable TTL and startup grace period.
 
-**LangChain integration** — Use CodeCLI as a LangChain Tool or LangGraph ToolNode, with structured responses including `status_hint`, `next_suggested_commands`, and full session state.
+**LangChain integration** — Use CodeCLI as a LangChain Tool or LangGraph ToolNode, with structured responses including `status_hint`, `next_suggested_commands`, and normalized session state.
 
-## Command Reference
+## Quick Command Reference
+
+The table below is a summary. See the [complete command reference](docs/command-reference.md)
+for aliases, Cursor advanced commands, channel differences, and error behavior.
 
 | Category | Commands |
 | --- | --- |
@@ -173,7 +182,7 @@ All commands with `[id]` default to the active session when omitted.
 cp config/codecli.example.json config/codecli.json
 ```
 
-`config/codecli.json` is required for all modes. Telegram and HTTP channels will not start unless their `enabled` flag is set to `true` (and HTTP requires a non-empty `authToken`; don’t leave it as `CHANGE_ME`).
+`config/codecli.json` is required for all modes. Telegram and HTTP channels will not start unless their `enabled` flag is set to `true` (HTTP also requires a strong non-placeholder token from either `authToken` or `authTokenEnv`).
 
 Key sections in `config/codecli.json`:
 
@@ -203,30 +212,34 @@ print(result["reply_text"])
 print(result["active_session"])
 ```
 
-For LangGraph `ToolNode`, use `response_format="content_and_artifact"`. See `CODECLI_TOOL.md` for the full structured response schema.
+For LangGraph `ToolNode`, use `response_format="content_and_artifact"`. See the
+[embedded Tool API contract](CODECLI_TOOL.md) for the complete structured response and
+best-effort delivery limits.
+
+## Documentation
+
+- [Command reference](docs/command-reference.md) — commands, aliases, paths, and channel behavior
+- [Architecture](docs/architecture.md) — module ownership, data flow, and current limitations
+- [Embedded Tool API](CODECLI_TOOL.md) — Python/LangChain contract and response schema
+- [Audit prompt](docs/audit-prompt.md) — repository-specific review checklist
 
 ## Architecture
 
-```
-cli_orchestrator/
-├── chat.py              # Unified message handler for all channels
-├── channels.py          # Channel capability registry
-├── manager.py           # Session lifecycle management
-├── process.py           # PTY process control (pexpect + pyte)
-├── commands/            # Command routing and handlers
-├── chat_features/       # Help, paths, file transfer, message gate
-├── manager_features/    # Watcher, notifications, restore
-├── tools/               # Per-tool adapters (claude, cursor, codex, ...)
-├── telegram_bot.py      # Telegram long-polling adapter
-├── weixin_channel.py    # WeChat API client and monitor
-├── http_channel.py      # HTTP/JSON bridge adapter
-├── langchain_tool.py    # LangChain tool wrapper
-└── protocol.py          # Shared types and error model
-```
-
-All channels register capabilities with `ChannelRegistry` and then enter the shared `Chat._handle_message()` flow. Adding a new channel means adding registration + transport — no changes to session management or process control.
+`Chat` routes all channel messages into a shared command/session layer. `SessionManager`
+owns lifecycle and ordered notifications. Provider adapters select either structured
+headless subprocesses (Claude, Cursor, Codex, OpenCode) or PTY transport (primarily Bash
+and custom commands). Channel capabilities and known compatibility leftovers are detailed
+in the [architecture document](docs/architecture.md).
 
 ## Development Checks
+
+Install the optional development toolchain first:
+
+```bash
+pip install -e ".[dev]"
+```
+
+Then run the checks appropriate to your change:
 
 ```bash
 python -m compileall cli_orchestrator      # Compile check
@@ -253,7 +266,8 @@ The test suite under `tests/` documents the intended behavior contract (commands
 - `config/codecli.example.json` is the safe template for version control
 - Treat `logs/` and `sessions/` as local runtime data, not release artifacts
 - The message verification gate adds optional password protection for remote channels
-- The tool channel bypasses the message gate (designed for programmatic access)
+- The embedded Tool API bypasses the message gate (designed for in-process programmatic access)
+- Leave Telegram `fileTransferPassword` empty to disable `/file`; never use `CHANGE_ME`
 - Claude sessions launch with `--permission-mode acceptEdits` plus an explicit
   `--allowedTools` allowlist (`Read,Write,Edit,Glob,Grep,Bash,WebFetch`) rather than
   `bypassPermissions`. Anything outside the allowlist still triggers a confirmation

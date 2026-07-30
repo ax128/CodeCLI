@@ -234,9 +234,7 @@ class WeixinApiClient:
         ) as resp:
             if resp.status != 200:
                 raw = await resp.text()
-                logger.error(
-                    "[Weixin] sendMessage failed: %d %s", resp.status, raw[:200]
-                )
+                raise RuntimeError(f"sendMessage {resp.status}: {raw[:200]}")
 
 
 # ── Monitor ──────────────────────────────────────────

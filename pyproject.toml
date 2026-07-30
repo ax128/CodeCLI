@@ -19,6 +19,14 @@ codecli = "cli_orchestrator.__main__:main"
 
 [project.optional-dependencies]
 weixin = ["Pillow>=9", "qrcode>=7.4"]
+dev = [
+    "build>=1",
+    "mypy>=1.10",
+    "pip-audit>=2.7",
+    "pytest>=8",
+    "pytest-asyncio>=0.24",
+    "pytest-cov>=5",
+]
 
 [tool.setuptools.packages.find]
 include = ["cli_orchestrator*"]

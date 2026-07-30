@@ -13,7 +13,7 @@
                 "port": 8787,
                 "channelId": "ops_bridge",
                 "authToken": "CHANGE_ME",
-                "authTokenEnv": "CODECLI_HTTP_AUTH_TOKEN",
+                "authTokenEnv": "",
                 "senderField": "sender",
                 "messageField": "text",
                 "messagePath": "/message",
@@ -37,7 +37,7 @@
                 "enabled": false,
                 "botToken": "",
                 "chatId": "",
-                "fileTransferPassword": "CHANGE_ME",
+                "fileTransferPassword": "",
                 "bindToken": "",
                 "bindTokenEnv": ""
             }
@@ -57,7 +57,8 @@
         "cursor": "agent",
         "claude": "claude",
         "codex": "codex",
-        "opencode": "opencode"
+        "opencode": "opencode",
+        "bash": "bash"
     },
     "output_policy": {
         "rules": [
@@ -70,7 +71,5 @@
             }
         ]
     },
-    "worked_path": [
-        "/codecli"
-    ]
+    "worked_path": []
 }
