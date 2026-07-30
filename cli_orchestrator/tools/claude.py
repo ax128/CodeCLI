@@ -35,8 +35,13 @@ Programmatic mode supports session continuation with `--continue` / `--resume`.
 We keep the returned `session_id` and resume that exact Claude conversation.
 
 Permission system: prompts for file modifications and command execution.
-For print mode, use `--permission-mode acceptEdits` and `--allowedTools`
-to pre-authorize the safe subset needed for autonomous runs.
+We launch with `--permission-mode acceptEdits` plus an explicit `--allowedTools`
+allowlist (see CLAUDE_PERMISSION_ARGS below) rather than `bypassPermissions`:
+the allowlist is auditable and keeps anything outside it going through a
+confirmation prompt, which CodeCLI surfaces as `need_confirmation`.
+The allowlist must cover the tools an autonomous run actually needs -- notably
+`Bash`, without which the agent cannot run builds or tests in print mode
+(`-p`), where there is no human to answer the permission prompt.
 
 Agent SDK (preferred for programmatic use):
   Python: claude-agent-sdk  |  TS: @anthropic-ai/claude-agent-sdk
@@ -55,6 +60,17 @@ import re
 from ..protocol import ProviderCapability
 from . import ToolAdapter, register
 
+# Claude 启动时的权限参数。这里是唯一定义点：交互启动（ClaudeAdapter.args）、
+# print 模式（ClaudeAdapter.json_command）和会话进程（process.ClaudeSessionProcess）
+# 必须共用同一套，否则三条路径的权限行为会静默地不一致。
+CLAUDE_ALLOWED_TOOLS = "Read,Write,Edit,Glob,Grep,Bash,WebFetch"
+CLAUDE_PERMISSION_ARGS: tuple[str, ...] = (
+    "--permission-mode",
+    "acceptEdits",
+    "--allowedTools",
+    CLAUDE_ALLOWED_TOOLS,
+)
+
 
 class ClaudeAdapter(ToolAdapter):
     def __init__(self):
@@ -70,7 +86,7 @@ class ClaudeAdapter(ToolAdapter):
                 supports_usage=True,
                 supports_json_mode=True,
             ),
-            args=["--permission-mode", "bypassPermissions"],
+            args=list(CLAUDE_PERMISSION_ARGS),
             tui=False,
             clear_keys=[],
             submit_delay=0.15,
@@ -79,13 +95,13 @@ class ClaudeAdapter(ToolAdapter):
             patterns={
                 "need_confirmation": [
                     r"Do you want to proceed",
-                    r"Allow\s+\w+",                    # permission prompt
+                    r"Allow\s+\w+",  # permission prompt
                     r"approve this",
                     r"\(y/n\)",
                     r"\[Y/n\]",
                     r"\[yes/no\]",
                     r"Do you want to",
-                    r"permission",                     # permission mode prompts
+                    r"permission",  # permission mode prompts
                 ],
                 "completed": [
                     r"Task completed",
@@ -129,20 +145,24 @@ class ClaudeAdapter(ToolAdapter):
             },
             chrome_patterns=[
                 # Claude Code TUI chrome
-                re.compile(r"^\s*\?\s+for shortcuts"),                                    # "? for shortcuts"
-                re.compile(r"^\s*\d+\s+tokens\s*$"),                                     # "0 tokens"
-                re.compile(r"^\s*(?:current|latest):\s+\d+\.\d+"),                       # version info
+                re.compile(r"^\s*\?\s+for shortcuts"),  # "? for shortcuts"
+                re.compile(r"^\s*\d+\s+tokens\s*$"),  # "0 tokens"
+                re.compile(r"^\s*(?:current|latest):\s+\d+\.\d+"),  # version info
                 re.compile(r"^\s*No recent activity\s*$"),
                 re.compile(r"^\s*Recent activity\s*$"),
-                re.compile(r"^\s*(?:Opus|Sonnet|Haiku)\s+\d"),                           # model info
-                re.compile(r"^\s*medium\s+/effort\s*$"),                                 # effort level
-                re.compile(r"^\s*\w+@\w+.*Organization\s*$"),                            # org info
-                re.compile(r"^\s*ctrl\+\w\s+to\s+edit\s+in\s+", re.IGNORECASE),         # editor hint
-                re.compile(r"^\s*/[\w/.\-]+\s*$"),                                       # bare path line
+                re.compile(r"^\s*(?:Opus|Sonnet|Haiku)\s+\d"),  # model info
+                re.compile(r"^\s*medium\s+/effort\s*$"),  # effort level
+                re.compile(r"^\s*\w+@\w+.*Organization\s*$"),  # org info
+                re.compile(
+                    r"^\s*ctrl\+\w\s+to\s+edit\s+in\s+", re.IGNORECASE
+                ),  # editor hint
+                re.compile(r"^\s*/[\w/.\-]+\s*$"),  # bare path line
                 # Generic TUI chrome
-                re.compile(r"^\s*(?:tab|ctrl\+\w|esc|enter|shift\+)\s", re.IGNORECASE),  # keybind hints
-                re.compile(r"^\s*●?\s*Tip\s", re.IGNORECASE),                            # tip lines
-                re.compile(r"^\s*\d+\.\d+\.\d+\s*$"),                                    # bare version
+                re.compile(
+                    r"^\s*(?:tab|ctrl\+\w|esc|enter|shift\+)\s", re.IGNORECASE
+                ),  # keybind hints
+                re.compile(r"^\s*●?\s*Tip\s", re.IGNORECASE),  # tip lines
+                re.compile(r"^\s*\d+\.\d+\.\d+\s*$"),  # bare version
             ],
         )
 
@@ -167,12 +187,14 @@ class ClaudeAdapter(ToolAdapter):
         Detect done:   event["type"] == "result"
         """
         return [
-            "claude", "-p", prompt,
-            "--output-format", "stream-json",
+            "claude",
+            "-p",
+            prompt,
+            "--output-format",
+            "stream-json",
             "--verbose",
             "--include-partial-messages",
-            "--permission-mode", "acceptEdits",
-            "--allowedTools", "Bash,WebFetch",
+            *CLAUDE_PERMISSION_ARGS,
         ]
 
     def clean_output(self, text: str) -> str:
@@ -188,7 +210,7 @@ class ClaudeAdapter(ToolAdapter):
             if any(pat.search(stripped) for pat in self.chrome_patterns):
                 continue
             # Skip lines that are mostly non-alphanumeric (decorative)
-            alnum = sum(1 for c in stripped if c.isalnum() or c in ' .,;:!?\'"-()[]{}')
+            alnum = sum(1 for c in stripped if c.isalnum() or c in " .,;:!?'\"-()[]{}")
             if len(stripped) > 3 and alnum / len(stripped) < 0.3:
                 continue
             lines.append(stripped)

@@ -3,7 +3,9 @@ from __future__ import annotations
 from ..protocol import AgentErrorCategory, AgentErrorCode
 from ..process import KEYS
 
-SEND_USAGE = "Usage: /send [id] [--output result|stream] <text>"
+SEND_USAGE = (
+    "Usage: /send [id|#id] [--output result|stream] <text>  |  /send [id] -- <text>"
+)
 MODE_USAGE = "Usage: /mode [id] [result|stream]"
 
 
@@ -35,7 +37,9 @@ def _send_session_payload(
     try:
         try:
             if output_mode is None:
-                chat.send_to_session(sid, payload, channel_key, command_mode=command_mode)
+                chat.send_to_session(
+                    sid, payload, channel_key, command_mode=command_mode
+                )
             else:
                 chat.send_to_session(
                     sid,
@@ -53,7 +57,9 @@ def _send_session_payload(
                 chat.send_to_session(sid, payload, channel_key, output_mode=output_mode)
         reply_fn(success_message)
     except RuntimeError as e:
-        chat._raise_or_reply_exception(channel_key, reply_fn, e, message=f"Session {sid}: {e}")
+        chat._raise_or_reply_exception(
+            channel_key, reply_fn, e, message=f"Session {sid}: {e}"
+        )
     except KeyError:
         _session_not_found(chat, channel_key, reply_fn, sid)
 
@@ -78,7 +84,9 @@ def _send_named_key(
         chat.mgr.send_key(sid, key_name)
         reply_fn(success_message)
     except RuntimeError as e:
-        chat._raise_or_reply_exception(channel_key, reply_fn, e, message=f"Session {sid}: {e}")
+        chat._raise_or_reply_exception(
+            channel_key, reply_fn, e, message=f"Session {sid}: {e}"
+        )
     except KeyError:
         _session_not_found(chat, channel_key, reply_fn, sid)
 
@@ -87,29 +95,63 @@ def _ensure_session_exists(chat, sid: int) -> None:
     chat.mgr.get_status(sid)
 
 
-def handle_session_command(chat, cmd: str, parts: list[str], channel_key: str, reply_fn, is_tg: bool) -> bool:
+def _parse_session_token(token: str) -> int | None:
+    """把 ``12`` 或 ``#12`` 解析为 session id；不是 session id 时返回 None。"""
+    candidate = token[1:] if token.startswith("#") else token
+    return int(candidate) if candidate.isdigit() else None
+
+
+def handle_session_command(
+    chat, cmd: str, parts: list[str], channel_key: str, reply_fn, is_tg: bool
+) -> bool:
     if cmd == "/send":
         if len(parts) < 2:
             chat._command_error(channel_key, reply_fn, SEND_USAGE)
             return True
         args = parts[1:]
-        if args[0].isdigit():
-            sid = int(args[0])
-            args = args[1:]
-        else:
-            sid = chat._active.get(channel_key)
+        sid = None
         output_mode = None
-        if args[:1] == ["--output"]:
-            if len(args) < 3:
-                chat._command_error(channel_key, reply_fn, SEND_USAGE)
-                return True
-            try:
-                output_mode = chat._normalize_output_mode(args[1])
-            except ValueError as e:
-                chat._command_error(channel_key, reply_fn, str(e))
-                return True
-            args = args[2:]
-        payload = " ".join(args)
+
+        # `--` 只有出现在开头（可选的 session id 之后）时才是分隔符，其后全部当正文。
+        # 其余位置的 `--` 一律是普通文本，`/send git checkout -- .` 因此仍能正常发送。
+        separator_payload: list[str] | None = None
+        if args[0] == "--":
+            separator_payload = args[1:]
+        elif (
+            len(args) >= 2
+            and args[1] == "--"
+            and _parse_session_token(args[0]) is not None
+        ):
+            sid = _parse_session_token(args[0])
+            separator_payload = args[2:]
+
+        if separator_payload is not None:
+            payload = " ".join(separator_payload)
+        else:
+            # 形式 /send [id|#id] [--output result|stream] <text>
+            # 前导数字始终是 session id（与 README / help / chat docstring 一致）；
+            # 要发送以数字开头的正文，用 `/send -- <text>` 或 `/send <id> -- <text>`。
+            leading_sid = _parse_session_token(args[0])
+            if leading_sid is not None:
+                sid = leading_sid
+                args = args[1:]
+            if args[:1] == ["--output"]:
+                if len(args) < 2:
+                    chat._command_error(channel_key, reply_fn, SEND_USAGE)
+                    return True
+                try:
+                    output_mode = chat._normalize_output_mode(args[1])
+                except ValueError as e:
+                    chat._command_error(channel_key, reply_fn, str(e))
+                    return True
+                args = args[2:]
+            payload = " ".join(args)
+
+        if not payload.strip():
+            chat._command_error(channel_key, reply_fn, SEND_USAGE)
+            return True
+        if sid is None:
+            sid = chat._active.get(channel_key)
         if not sid:
             chat._command_error(
                 channel_key,
@@ -186,7 +228,9 @@ def handle_session_command(chat, cmd: str, parts: list[str], channel_key: str, r
         try:
             _ensure_session_exists(chat, sid)
             if not args:
-                reply_fn(f"Session {sid} output mode: {chat._get_session_output_mode(sid)}")
+                reply_fn(
+                    f"Session {sid} output mode: {chat._get_session_output_mode(sid)}"
+                )
                 return True
             output_mode = chat._set_session_output_mode(sid, args[0])
             reply_fn(f"Session {sid} output mode set to {output_mode}.")
@@ -198,7 +242,11 @@ def handle_session_command(chat, cmd: str, parts: list[str], channel_key: str, r
 
     if cmd == "/key":
         if len(parts) < 2:
-            chat._command_error(channel_key, reply_fn, f"Usage: /key [id] <name>\nKeys: {', '.join(sorted(KEYS.keys()))}")
+            chat._command_error(
+                channel_key,
+                reply_fn,
+                f"Usage: /key [id] <name>\nKeys: {', '.join(sorted(KEYS.keys()))}",
+            )
             return True
         if len(parts) >= 3 and parts[1].isdigit():
             sid = int(parts[1])
@@ -232,7 +280,9 @@ def handle_session_command(chat, cmd: str, parts: list[str], channel_key: str, r
         try:
             buf = chat.mgr.get_output(sid)
             tail = buf[-1500:].strip() if buf else "(no output)"
-            chat._reply_preformatted(channel_key, reply_fn, tail, limit=1500, is_tg=is_tg)
+            chat._reply_preformatted(
+                channel_key, reply_fn, tail, limit=1500, is_tg=is_tg
+            )
         except KeyError:
             _session_not_found(chat, channel_key, reply_fn, sid)
         return True
@@ -246,7 +296,9 @@ def handle_session_command(chat, cmd: str, parts: list[str], channel_key: str, r
             if not scr.strip():
                 reply_fn("No output yet. Send a message to run a prompt.")
             else:
-                chat._reply_preformatted(channel_key, reply_fn, scr, limit=3200, is_tg=is_tg)
+                chat._reply_preformatted(
+                    channel_key, reply_fn, scr, limit=3200, is_tg=is_tg
+                )
         except KeyError:
             _session_not_found(chat, channel_key, reply_fn, sid)
         return True
@@ -315,8 +367,14 @@ def handle_session_command(chat, cmd: str, parts: list[str], channel_key: str, r
             if not logs:
                 reply_fn(f"(session {sid}: no logs yet)")
             else:
-                header = f"Session {sid}:" if chat._channel_kind(channel_key, is_tg=is_tg) == "telegram" else f"[session {sid}]"
-                chat._reply_preformatted(channel_key, reply_fn, logs, header=header, limit=3200, is_tg=is_tg)
+                header = (
+                    f"Session {sid}:"
+                    if chat._channel_kind(channel_key, is_tg=is_tg) == "telegram"
+                    else f"[session {sid}]"
+                )
+                chat._reply_preformatted(
+                    channel_key, reply_fn, logs, header=header, limit=3200, is_tg=is_tg
+                )
         except KeyError:
             _session_not_found(chat, channel_key, reply_fn, sid)
         return True
@@ -334,7 +392,9 @@ def handle_session_command(chat, cmd: str, parts: list[str], channel_key: str, r
 
     if cmd == "/kill":
         if len(parts) < 2:
-            chat._command_error(channel_key, reply_fn, "Usage: /kill <id>  or  /kill all")
+            chat._command_error(
+                channel_key, reply_fn, "Usage: /kill <id>  or  /kill all"
+            )
             return True
         arg = parts[1].strip().lower()
         if arg == "all":
@@ -345,7 +405,9 @@ def handle_session_command(chat, cmd: str, parts: list[str], channel_key: str, r
             reply_fn("All sessions killed.")
             return True
         if not arg.isdigit():
-            chat._command_error(channel_key, reply_fn, "Usage: /kill <id>  or  /kill all")
+            chat._command_error(
+                channel_key, reply_fn, "Usage: /kill <id>  or  /kill all"
+            )
             return True
         sid = int(arg)
         try:
@@ -445,7 +507,11 @@ def handle_session_command(chat, cmd: str, parts: list[str], channel_key: str, r
             _ensure_session_exists(chat, sid)
             ownership = chat._get_session_ownership(sid)
             if ownership is None or ownership.control_channel_key != channel_key:
-                owner = ownership.control_channel_key if ownership and ownership.control_channel_key else "(none)"
+                owner = (
+                    ownership.control_channel_key
+                    if ownership and ownership.control_channel_key
+                    else "(none)"
+                )
                 chat._command_error(
                     channel_key,
                     reply_fn,

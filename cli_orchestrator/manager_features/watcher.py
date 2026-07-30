@@ -4,9 +4,15 @@ import asyncio
 import time
 from datetime import datetime
 
+from ..io_utils import append_text_with_rotation
 from ..logger import audit_extra, logger
 from ..models import SessionInfo, State, strip_ansi
 from ..protocol import AgentEvent, AgentEventKind
+
+# 单个 session 日志的大小上限与保留份数：长任务（尤其是 /watch 开着的 TUI 会话）
+# 会持续追写，不轮转的话日志会无限增长。
+SESSION_LOG_MAX_BYTES = 10 * 1024 * 1024  # 10 MB
+SESSION_LOG_BACKUP_COUNT = 3
 
 
 class SessionManagerWatcherMixin:
@@ -189,8 +195,12 @@ class SessionManagerWatcherMixin:
 
                         if log_text:
                             try:
-                                with open(log_path, "a", encoding="utf-8", errors="replace") as f:
-                                    f.write(log_text)
+                                append_text_with_rotation(
+                                    log_path,
+                                    log_text,
+                                    max_bytes=SESSION_LOG_MAX_BYTES,
+                                    backup_count=SESSION_LOG_BACKUP_COUNT,
+                                )
                             except OSError as e:
                                 logger.warning("session %d log write error: %s", sid, e)
 

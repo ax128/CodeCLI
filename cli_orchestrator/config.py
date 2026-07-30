@@ -15,6 +15,12 @@ DEFAULT_CONFIG_PATH = os.path.join(
     "codecli.json",
 )
 
+# 配置文件大小上限，防止把超大或异常文件读入内存。
+MAX_CONFIG_SIZE_BYTES = 1024 * 1024  # 1 MB
+
+# HTTP 通道未消费事件的默认每-sender 上限（超出丢最旧并计数）。
+DEFAULT_HTTP_MAX_EVENTS_PER_SENDER = 100
+
 DEFAULT_HTTP_CHANNEL_BIND = "127.0.0.1"
 DEFAULT_HTTP_CHANNEL_PORT = 8787
 DEFAULT_HTTP_MESSAGE_PATH = "/message"
@@ -48,6 +54,11 @@ class OutputPolicyRule:
 
 
 def load_config(path: str = DEFAULT_CONFIG_PATH) -> dict[str, Any]:
+    size = os.path.getsize(path)
+    if size > MAX_CONFIG_SIZE_BYTES:
+        raise ValueError(
+            f"Config file too large ({size} bytes > {MAX_CONFIG_SIZE_BYTES}): {path}"
+        )
     with open(path, "r", encoding="utf-8") as f:
         data = json.load(f)
     if not isinstance(data, dict):
@@ -115,6 +126,16 @@ def _port_number(value: Any, path: str, *, default: int) -> int:
     return value
 
 
+def _positive_int(value: Any, path: str, *, default: int) -> int:
+    if value is None:
+        return default
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"Config '{path}' must be an integer.")
+    if value < 1:
+        raise ValueError(f"Config '{path}' must be >= 1.")
+    return value
+
+
 def _optional_normalized_string(value: Any, path: str) -> str | None:
     if value is None:
         return None
@@ -155,9 +176,13 @@ def parse_output_policy_rules(config: Mapping[str, Any]) -> list[OutputPolicyRul
             OUTPUT_POLICY_MODES,
         )
         assert mode is not None
-        provider = _optional_normalized_string(raw_rule.get("provider"), f"{path}.provider")
+        provider = _optional_normalized_string(
+            raw_rule.get("provider"), f"{path}.provider"
+        )
         command_mode = _validate_choice(
-            _optional_normalized_string(raw_rule.get("commandMode"), f"{path}.commandMode"),
+            _optional_normalized_string(
+                raw_rule.get("commandMode"), f"{path}.commandMode"
+            ),
             f"{path}.commandMode",
             OUTPUT_POLICY_COMMAND_MODES,
         )
@@ -184,7 +209,9 @@ def load_output_policy_rules(path: str = DEFAULT_CONFIG_PATH) -> list[OutputPoli
     return parse_output_policy_rules(load_config(path))
 
 
-def load_http_channel_config(name: str, path: str = DEFAULT_CONFIG_PATH) -> dict[str, Any]:
+def load_http_channel_config(
+    name: str, path: str = DEFAULT_CONFIG_PATH
+) -> dict[str, Any]:
     config = load_config(path)
     channels = _mapping_or_empty(config.get("channels"), "channels")
     http_channels = _mapping_or_empty(channels.get("http"), "channels.http")
@@ -196,7 +223,9 @@ def load_http_channel_config(name: str, path: str = DEFAULT_CONFIG_PATH) -> dict
 
     enabled = raw.get("enabled", False)
     if not isinstance(enabled, bool):
-        raise ValueError(f"Config 'channels.http.{name}.enabled' must be true or false.")
+        raise ValueError(
+            f"Config 'channels.http.{name}.enabled' must be true or false."
+        )
 
     bind = _non_empty_string(
         raw.get("bind"),
@@ -234,9 +263,13 @@ def load_http_channel_config(name: str, path: str = DEFAULT_CONFIG_PATH) -> dict
         default=DEFAULT_HTTP_EVENTS_PATH,
     )
     if not message_path.startswith("/"):
-        raise ValueError(f"Config 'channels.http.{name}.messagePath' must start with '/'.")
+        raise ValueError(
+            f"Config 'channels.http.{name}.messagePath' must start with '/'."
+        )
     if not events_path.startswith("/"):
-        raise ValueError(f"Config 'channels.http.{name}.eventsPath' must start with '/'.")
+        raise ValueError(
+            f"Config 'channels.http.{name}.eventsPath' must start with '/'."
+        )
 
     auth_token = _non_empty_string(
         raw.get("authToken"),
@@ -256,6 +289,23 @@ def load_http_channel_config(name: str, path: str = DEFAULT_CONFIG_PATH) -> dict
         raise ValueError(
             f"Config 'channels.http.{name}' requires 'authToken' or 'authTokenEnv' when enabled."
         )
+    if enabled and auth_token == "CHANGE_ME":
+        raise ValueError(
+            f"Config 'channels.http.{name}.authToken' is still the placeholder 'CHANGE_ME'; "
+            "set a strong token (or use authTokenEnv) before enabling the HTTP channel."
+        )
+
+    events_store_path = _non_empty_string(
+        raw.get("eventsStorePath"),
+        f"channels.http.{name}.eventsStorePath",
+        default="",
+        allow_empty=True,
+    )
+    max_events_per_sender = _positive_int(
+        raw.get("maxEventsPerSender"),
+        f"channels.http.{name}.maxEventsPerSender",
+        default=DEFAULT_HTTP_MAX_EVENTS_PER_SENDER,
+    )
 
     return {
         "name": name,
@@ -269,6 +319,8 @@ def load_http_channel_config(name: str, path: str = DEFAULT_CONFIG_PATH) -> dict
         "events_path": events_path,
         "auth_token": auth_token,
         "auth_token_env": auth_token_env,
+        "events_store_path": events_store_path,
+        "max_events_per_sender": max_events_per_sender,
     }
 
 
@@ -290,9 +342,14 @@ def load_weixin_channel_config(
 
     enabled = raw.get("enabled", False)
     if not isinstance(enabled, bool):
-        raise ValueError(f"Config 'channels.weixin.{name}.enabled' must be true or false.")
+        raise ValueError(
+            f"Config 'channels.weixin.{name}.enabled' must be true or false."
+        )
 
     token = str(raw.get("token", "") or "")
+    token_env = str(raw.get("tokenEnv", "") or "").strip()
+    if token_env:
+        token = os.getenv(token_env, "").strip()
     account_id = str(raw.get("account_id", "") or "")
     base_url = _non_empty_string(
         raw.get("base_url"),

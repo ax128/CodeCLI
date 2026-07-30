@@ -8,10 +8,26 @@ from ..logger import logger
 from ..protocol import AgentErrorCategory, AgentErrorCode
 
 
-def handle_system_command(chat, cmd: str, parts: list[str], channel_key: str, reply_fn, is_tg: bool) -> bool:
+def _shutdown_process(chat, code: int = 0) -> None:
+    """请求进程退出。
+
+    先让通道 runner 停下来（``request_shutdown``），再 raise SystemExit：
+    主线程（本地 CLI）会直接退出；Telegram executor 线程里 SystemExit 会随
+    future 回到事件循环；HTTP 请求线程里则由 HTTPChannel 就地捕获，退出靠
+    上面的 shutdown 完成。用 SystemExit 而非 ``os._exit``，保留 finally/atexit 清理。
+    """
+    chat.request_shutdown()
+    sys.exit(code)
+
+
+def handle_system_command(
+    chat, cmd: str, parts: list[str], channel_key: str, reply_fn, is_tg: bool
+) -> bool:
     if cmd == "/ping":
         summary = chat.mgr.get_runtime_summary()
-        reply_fn(f"Online. {summary['total_sessions']} sessions, {summary['running_sessions']} running.")
+        reply_fn(
+            f"Online. {summary['total_sessions']} sessions, {summary['running_sessions']} running."
+        )
         return True
 
     if cmd == "/info":
@@ -46,7 +62,7 @@ def handle_system_command(chat, cmd: str, parts: list[str], channel_key: str, re
         chat._session_ownership.clear()
         reply_fn("All sessions stopped. Shutting down.")
         logger.info("shutdown requested")
-        os._exit(0)
+        _shutdown_process(chat)
 
     if cmd == "/reboot":
         if chat._is_tool_channel(channel_key):
@@ -62,7 +78,9 @@ def handle_system_command(chat, cmd: str, parts: list[str], channel_key: str, re
             subprocess.Popen([sys.executable] + sys.argv, cwd=os.getcwd())
         except OSError as e:
             logger.error("reboot spawn failed: %s", e)
-            chat._raise_or_reply_exception(channel_key, reply_fn, e, message=f"Reboot failed: {e}")
+            chat._raise_or_reply_exception(
+                channel_key, reply_fn, e, message=f"Reboot failed: {e}"
+            )
             return True
         reply_fn("Stopping all sessions...")
         chat.mgr.stop_all()
@@ -70,7 +88,7 @@ def handle_system_command(chat, cmd: str, parts: list[str], channel_key: str, re
         chat._session_ownership.clear()
         reply_fn("Rebooting...")
         logger.info("reboot requested")
-        os._exit(0)
+        _shutdown_process(chat)
 
     if cmd == "/help":
         topic = parts[1].lower() if len(parts) > 1 else ""

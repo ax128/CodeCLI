@@ -81,12 +81,13 @@ Review this project and list potential issues
 3. Pick a Telegram config name `<name>` (e.g. `agent`) and set `default_channel.chat` to `<name>`
 4. Set `channels.telegram.<name>.enabled=true` and configure `botToken`
 5. If `chatId` is empty, run `python main.py telegram` and send any message to the bot within 120s — CodeCLI discovers and saves the chat ID
+6. Optional: set `channels.telegram.<name>.bindToken` (or `bindTokenEnv`) to require sending `/bind <token>` instead, so a third party can't bind the bot first during discovery
 
 ### Remote via WeChat
 
 ```bash
 python main.py weixin
-# First run: QR code is drawn in the terminal (install dependencies: pip install Pillow qrcode), then scan with WeChat; credentials saved automatically
+# First run: QR code is drawn in the terminal (install deps first: pip install -e .[weixin], or pip install Pillow qrcode), then scan with WeChat; credentials saved automatically
 # Subsequent runs: connects directly
 ```
 
@@ -115,6 +116,10 @@ curl -sS "http://127.0.0.1:8787/events?sender=alice" \
 ```
 
 Responses: `POST /message` returns `{"ok": true, "accepted": true, "channel_key": "..."}` and `GET /events` returns `{"ok": true, "events": [{"text": "...", ...}]}`.
+
+Undelivered events are capped per sender by `maxEventsPerSender` (default 100; oldest are
+dropped once the cap is hit). Set `eventsStorePath` to a file path to also persist the
+queue across restarts; leave it empty to keep events in memory only.
 
 ### Server Deployment
 
@@ -151,12 +156,12 @@ On shared hosts, review `start.sh` before using it as-is.
 | Category | Commands |
 | --- | --- |
 | **Start** | `/claude`, `/cursor`, `/codex`, `/opencode`, `/bash`, `/start <cmd>` |
-| **Send** | direct text, `/1 text`, `/send [id] [--output result\|stream] <text>` |
+| **Send** | direct text, `/1 text`, `/send [id\|#id] [--output result\|stream] <text>`, `/send [id] -- <text>` |
 | **Confirm** | `/y`, `/n`, `/enter`, `/esc`, `/tab`, `/key <name>` |
 | **Monitor** | `/status`, `/output`, `/screen`, `/logs`, `/watch`, `/list`, `/all` |
 | **Mode** | `/mode [id] [result\|stream]` |
 | **Manage** | `/use <id>`, `/stop`, `/stopall`, `/kill <id>`, `/restart` |
-| **Paths** | `/cd`, `/pwd`, `/ls [path]`, `/paths`, `/cat <file>` |
+| **Paths** | `/cd`, `/pwd`, `/ls [--all] [path]`, `/paths`, `/cat <file>` |
 | **Ownership** | `/owner`, `/handoff`, `/claim` |
 | **System** | `/ping`, `/info`, `/help`, `/reboot`, `/exit` |
 
@@ -226,9 +231,21 @@ All channels register capabilities with `ChannelRegistry` and then enter the sha
 ```bash
 python -m compileall cli_orchestrator      # Compile check
 python -m pip check                        # Dependency check
+python -m mypy cli_orchestrator            # Static type check
+python -m pytest                           # Test suite
 ```
 
-The current public release focuses on the runtime package and operator docs. Internal tests and demo scripts used during development are not included in this repository snapshot.
+The full verification gate (used before a release) is:
+
+```bash
+python -m compileall -q cli_orchestrator
+python -m mypy cli_orchestrator
+python -m pytest --cov=cli_orchestrator --cov-report=term
+pip-audit -r requirements.lock
+python -m build
+```
+
+The test suite under `tests/` documents the intended behavior contract (commands, channels, process wrappers, security boundaries).
 
 ## Security Notes
 
@@ -237,6 +254,15 @@ The current public release focuses on the runtime package and operator docs. Int
 - Treat `logs/` and `sessions/` as local runtime data, not release artifacts
 - The message verification gate adds optional password protection for remote channels
 - The tool channel bypasses the message gate (designed for programmatic access)
+- Claude sessions launch with `--permission-mode acceptEdits` plus an explicit
+  `--allowedTools` allowlist (`Read,Write,Edit,Glob,Grep,Bash,WebFetch`) rather than
+  `bypassPermissions`. Anything outside the allowlist still triggers a confirmation
+  prompt, which CodeCLI surfaces as `need_confirmation`. The list is defined once in
+  `cli_orchestrator/tools/claude.py` (`CLAUDE_ALLOWED_TOOLS`) and shared by the
+  interactive launch, print mode and the session process — narrow it there if you want
+  a stricter policy.
+- WeChat `token` can be supplied out-of-band via `channels.weixin.<name>.tokenEnv`
+  (name of an environment variable), same as `authTokenEnv` for the HTTP channel
 
 ## License
 

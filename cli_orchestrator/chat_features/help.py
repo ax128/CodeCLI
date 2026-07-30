@@ -51,7 +51,8 @@ class ChatHelpMixin:
             "<code>/2 text</code> - 发到会话2\n"
             "<code>/y /a [id]</code> - 确认(y)\n"
             "<code>/n /q [id]</code> - 拒绝(n)\n"
-            "<code>/send [id] [--output result|stream] text</code> - 发送消息\n"
+            "<code>/send [#id] [--output result|stream] text</code> - 发送消息\n"
+            "<code>/send &lt;id&gt; -- text</code> - 发到指定会话（消除数字歧义）\n"
             "<code>/mode [id] [result|stream]</code> - 查看或设置 session 默认 output mode\n"
             "<code>/enter [id]</code> - 回车\n"
             "<code>/esc [id]</code> - Esc键\n"
@@ -85,7 +86,7 @@ class ChatHelpMixin:
             "\n<b>System</b>\n"
             "<code>/cd path</code> - 设置工作目录\n"
             "<code>/pwd</code> - 当前目录\n"
-            "<code>/ls [path]</code> - 文件列表\n"
+            "<code>/ls [--all] [path]</code> - 文件列表（默认隐藏 . 开头）\n"
             "<code>/info</code> - 系统信息\n"
             "<code>/ping</code> - 连通测试\n"
             "<code>/reboot</code> - 重启\n"
@@ -97,17 +98,15 @@ class ChatHelpMixin:
         verify_hint = ""
         if self._message_gate_enabled():
             ttl_text = self._format_duration_zh(self._get_message_gate_ttl_seconds())
-            verify_hint = (
-                f"验证: {self._get_message_gate_prefix()} <password>（一次有效 {ttl_text}）\n"
-            )
+            verify_hint = f"验证: {self._get_message_gate_prefix()} <password>（一次有效 {ttl_text}）\n"
         reply_fn(
             "微信常用命令\n"
             "启动: /claude [cwd] | /codex [cwd] | /cursor [cwd]\n"
-            "发送: 直接发文本 | /1 text | /2 text | /send [id] text\n"
+            "发送: 直接发文本 | /1 text | /2 text | /send [#id] text | /send <id> -- text\n"
             "查看: /s [id] | /o [id] | /l | /watch [id]\n"
             "确认: /y [id] | /n [id] | /enter [id] | /i [id]\n"
             "管理: /use id | /stop [id] | /kill <id>\n"
-            "路径: /paths | /cd path | /ls [path] | /cat <file>\n"
+            "路径: /paths | /cd path | /ls [--all] [path] | /cat <file>\n"
             "说明: 微信默认静默发送，只在完成/确认节点回结果\n"
             f"{verify_hint}"
             "更多: /help cursor"
@@ -144,17 +143,17 @@ class ChatHelpMixin:
     def _reply_help_cli(self, reply_fn):
         verify_hint = ""
         if self._message_gate_enabled():
-            ttl_text = self._format_duration_compact(self._get_message_gate_ttl_seconds())
-            verify_hint = (
-                f"Verify: {self._get_message_gate_prefix()} <password> - access lasts {ttl_text} after verification\n"
+            ttl_text = self._format_duration_compact(
+                self._get_message_gate_ttl_seconds()
             )
+            verify_hint = f"Verify: {self._get_message_gate_prefix()} <password> - access lasts {ttl_text} after verification\n"
         reply_fn(
             "All commands support [id] to target a specific session.\n"
             "Start:  /claude /cursor /codex /opencode /bash [cwd]\n"
             "        /bash [cwd] [cmd] — Bash 终端（可附带初始命令）\n"
             "        (Tool mode requires path: e.g. /claude <path> or /start claude --cwd <path>)\n"
             f"{verify_hint}"
-            "Send:   /1 text | /2 text | direct text | /send [id] [--output result|stream] text\n"
+            "Send:   /1 text | /2 text | direct text | /send [#id] [--output result|stream] text | /send <id> -- text\n"
             "        Telegram 默认静默发送，等待 turn 完成/确认节点回结果；CLI / Tool 仍立即回 [session N] sent\n"
             "Mode:   /mode [id] [result|stream] — session 默认 output mode\n"
             "        precedence: per-message override > session default > automatic policy > result\n"

@@ -13,14 +13,14 @@ automatic policy 当前会在高置信的测试、全局搜索和明显长任务
 Cursor 专用: /cursor-plan /cursor-ask /cursor-resume /cursor-worktree /cursor-ls /cursor-models /cursor-model
 通用启动:  /start <tool|command...> [--cwd path]
 快捷发送:  /1 text → session 1, /2 text → session 2, 直接打字 → 当前会话
-输出控制:  /send [id] [--output result|stream] <text>, /mode [id] [result|stream]
+输出控制:  /send [id|#id] [--output result|stream] <text>, /send [id] -- <text>, /mode [id] [result|stream]
 确认操作:  /y /a (yes), /n /q (no)
 常用按键:  /enter /esc /tab /up /down /space /key <name>
 状态查看:  /s /o /screen /l /all /logs
 监控推送:  /watch [id], /unwatch [id]
 会话归属:  /owner [id], /claim [id], /handoff [id]
 会话管理:  /use /i /r /stop [id] /stopall /kill [id|all]
-工作目录:  /cd /pwd /ls /paths /pathadd /pathdel /pathclear
+工作目录:  /cd /pwd /ls [--all] /paths /pathadd /pathdel /pathclear
 文件相关:  /cat <file> [from N] [grep pattern], /file <path> <password> (Telegram only)
 系统管理:  /info /ping /help /reboot /exit
 """
@@ -34,6 +34,7 @@ import shlex
 import threading
 import sys
 import time
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from .chat_features import (
     ChatFileMixin,
@@ -58,8 +59,17 @@ from .config import (
     parse_output_policy_rules,
     save_config,
 )
-from .weixin_channel import WeixinApiClient, WeixinMonitor, MAX_MSG_LEN as _WX_MAX_MSG_LEN
-from .weixin_auth import start_login as _wx_start_login, wait_for_login as _wx_wait_for_login, render_qr_terminal as _wx_render_qr, save_credentials_to_config as _wx_save_creds
+from .weixin_channel import (
+    WeixinApiClient,
+    WeixinMonitor,
+    MAX_MSG_LEN as _WX_MAX_MSG_LEN,
+)
+from .weixin_auth import (
+    start_login as _wx_start_login,
+    wait_for_login as _wx_wait_for_login,
+    render_qr_terminal as _wx_render_qr,
+    save_credentials_to_config as _wx_save_creds,
+)
 from .http_channel import HTTPChannel
 from .manager import SessionManager
 from .protocol import (
@@ -83,6 +93,13 @@ CONFIG_PATH = DEFAULT_CONFIG_PATH
 # Message center: cap and TTL for pending sends to avoid unbounded growth
 PENDING_SENDS_MAX = 500
 PENDING_SENDS_TTL_SECONDS = 30 * 60  # 30 minutes
+# After this many consecutive delivery failures, drop the pending so it stops
+# blocking the head of the queue and starving later replies for the same session.
+PENDING_SEND_MAX_DELIVERY_FAILURES = 3
+# Ephemeral per-sender/per-user channel state (HTTP sender, WeChat user) is bounded so
+# long-running instances don't grow memory/registrations without limit.
+EPHEMERAL_CHANNEL_MAX_ENTRIES = 256
+EPHEMERAL_CHANNEL_IDLE_TTL_SECONDS = 60 * 60  # 1 hour
 DEFAULT_OUTPUT_MODE = "result"
 OUTPUT_MODES = ("result", "stream")
 
@@ -95,6 +112,15 @@ _PREVIEW_SKIP_PATTERN = re.compile(
     r"Task completed)$",
     re.IGNORECASE,
 )
+
+
+def _shorten_dir(path: str) -> str:
+    """把超过两级的工作目录缩略为 .../parent/current，避免 /info 输出过长。"""
+    normalized = str(path).replace("\\", "/")
+    parts = [p for p in normalized.split("/") if p]
+    if len(parts) <= 2:
+        return str(path)
+    return ".../" + "/".join(parts[-2:])
 
 
 def _clean_tool_preview(text: str, limit: int = 1200) -> str:
@@ -239,6 +265,7 @@ class PendingSend:
     output_source: str = field(default="default")
     output_rule_name: str | None = field(default=None)
     delivered: bool = field(default=False)
+    fail_count: int = field(default=0)
 
 
 @dataclass
@@ -266,7 +293,9 @@ class OutputPolicyContext:
     channel_kind: str
 
 
-class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, WorkedPathMixin):
+class Chat(
+    ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, WorkedPathMixin
+):
     def __init__(self, config_path: str = CONFIG_PATH, boot_ts: str | None = None):
         self._config_path = config_path
         try:
@@ -292,7 +321,9 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
         self._tool_loop_thread: threading.Thread | None = None
         self._tool_loop_ready = threading.Event()
         self._tool_shutdown_event: asyncio.Event | None = None
-        self._work_dir = os.path.normpath(os.getcwd())  # default working dir for new sessions
+        self._work_dir = os.path.normpath(
+            os.getcwd()
+        )  # default working dir for new sessions
         self._boot_ts = boot_ts or ""
         self._boot_time = time.time()  # 用于 startup grace 校验窗口
         self._ensure_worked_path(self._work_dir)
@@ -321,7 +352,9 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
         except OSError as e:
             logger.error("config save failed: %s", e)
 
-    def _register_channel(self, channel_key: str, reply_fn, is_tg: bool | None = None, **capabilities) -> None:
+    def _register_channel(
+        self, channel_key: str, reply_fn, is_tg: bool | None = None, **capabilities
+    ) -> None:
         self._channels.register(channel_key, reply_fn, is_tg=is_tg, **capabilities)
 
     def _unregister_channel(self, channel_key: str) -> None:
@@ -335,7 +368,11 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
             if ownership.result_channel_key == channel_key:
                 ownership.result_channel_key = None
                 updated = True
-            if updated and ownership.control_channel_key is None and ownership.result_channel_key is None:
+            if (
+                updated
+                and ownership.control_channel_key is None
+                and ownership.result_channel_key is None
+            ):
                 ownership.claimable = True
 
     def _channel_context(
@@ -357,15 +394,19 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
         return ChannelContext(
             reply_fn=fallback_reply,
             kind=kind,
-            supports_parse_mode=kind == "telegram" and _callable_accepts_keyword(fallback_reply, "parse_mode"),
-            supports_reply_markup=kind == "telegram" and _callable_accepts_keyword(fallback_reply, "reply_markup"),
+            supports_parse_mode=kind == "telegram"
+            and _callable_accepts_keyword(fallback_reply, "parse_mode"),
+            supports_reply_markup=kind == "telegram"
+            and _callable_accepts_keyword(fallback_reply, "reply_markup"),
             allow_unknown_slash_fallback=kind == "telegram",
             allow_file_transfer=kind == "telegram",
             quiet_direct_send_ack=kind == "telegram",
             metadata=metadata,
         )
 
-    def _channel_kind(self, channel_key: str, *, reply_fn=None, is_tg: bool | None = None) -> str:
+    def _channel_kind(
+        self, channel_key: str, *, reply_fn=None, is_tg: bool | None = None
+    ) -> str:
         return self._channel_context(channel_key, reply_fn=reply_fn, is_tg=is_tg).kind
 
     def _channel_allows_unknown_slash_fallback(
@@ -375,7 +416,9 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
         reply_fn=None,
         is_tg: bool | None = None,
     ) -> bool:
-        return self._channel_context(channel_key, reply_fn=reply_fn, is_tg=is_tg).allow_unknown_slash_fallback
+        return self._channel_context(
+            channel_key, reply_fn=reply_fn, is_tg=is_tg
+        ).allow_unknown_slash_fallback
 
     def _channel_allows_file_transfer(
         self,
@@ -384,7 +427,9 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
         reply_fn=None,
         is_tg: bool | None = None,
     ) -> bool:
-        return self._channel_context(channel_key, reply_fn=reply_fn, is_tg=is_tg).allow_file_transfer
+        return self._channel_context(
+            channel_key, reply_fn=reply_fn, is_tg=is_tg
+        ).allow_file_transfer
 
     def _channel_quiet_direct_send_ack(
         self,
@@ -393,7 +438,9 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
         reply_fn=None,
         is_tg: bool | None = None,
     ) -> bool:
-        return self._channel_context(channel_key, reply_fn=reply_fn, is_tg=is_tg).quiet_direct_send_ack
+        return self._channel_context(
+            channel_key, reply_fn=reply_fn, is_tg=is_tg
+        ).quiet_direct_send_ack
 
     def _channel_chat_name(
         self,
@@ -463,11 +510,19 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
     def _channels_with_pending_for_session(self, sid: int) -> set[str]:
         """Channels that have undelivered pending sends for this session (they get content via _on_turn_complete only)."""
         with self._pending_sends_lock:
-            return {p.channel_key for p in self._pending_sends if p.session_id == sid and not p.delivered}
+            return {
+                p.channel_key
+                for p in self._pending_sends
+                if p.session_id == sid and not p.delivered
+            }
 
     def _oldest_pending_send(self, sid: int) -> PendingSend | None:
         with self._pending_sends_lock:
-            undelivered = [pending for pending in self._pending_sends if pending.session_id == sid and not pending.delivered]
+            undelivered = [
+                pending
+                for pending in self._pending_sends
+                if pending.session_id == sid and not pending.delivered
+            ]
         if not undelivered:
             return None
         return min(undelivered, key=lambda pending: pending.sent_at)
@@ -478,14 +533,18 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
             return None
         normalized = output_mode.strip().lower()
         if normalized not in OUTPUT_MODES:
-            raise ValueError(f"Invalid output mode: {output_mode}. Expected: result, stream.")
+            raise ValueError(
+                f"Invalid output mode: {output_mode}. Expected: result, stream."
+            )
         return normalized
 
     def _get_session_output_mode(self, sid: int) -> str:
         mode = self._session_output_modes.get(sid)
         if mode is not None:
             return mode
-        persisted_mode, persisted_explicit = self._load_persisted_session_output_mode(sid)
+        persisted_mode, persisted_explicit = self._load_persisted_session_output_mode(
+            sid
+        )
         if persisted_explicit and persisted_mode is not None:
             self._session_output_modes[sid] = persisted_mode
             return persisted_mode
@@ -550,8 +609,12 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
 
     def _get_session_output_decision(self, sid: int) -> OutputDecision:
         if sid in self._session_output_modes:
-            return OutputDecision(mode=self._session_output_modes[sid], source="session")
-        persisted_mode, persisted_explicit = self._load_persisted_session_output_mode(sid)
+            return OutputDecision(
+                mode=self._session_output_modes[sid], source="session"
+            )
+        persisted_mode, persisted_explicit = self._load_persisted_session_output_mode(
+            sid
+        )
         if persisted_explicit and persisted_mode is not None:
             self._session_output_modes[sid] = persisted_mode
             return OutputDecision(mode=persisted_mode, source="session")
@@ -566,7 +629,9 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
     def _format_output_decision(self, decision: OutputDecision) -> str:
         return f"{decision.mode} (source: {self._output_source_label(decision)})"
 
-    def _format_session_output_decision(self, sid: int, decision: OutputDecision) -> str:
+    def _format_session_output_decision(
+        self, sid: int, decision: OutputDecision
+    ) -> str:
         return f"session {sid} ({decision.mode}, source: {self._output_source_label(decision)})"
 
     def _get_output_policy_context(
@@ -629,7 +694,9 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
         return templates
 
     @staticmethod
-    def _rule_matches_policy_context(rule, context: OutputPolicyContext, templates: set[str]) -> bool:
+    def _rule_matches_policy_context(
+        rule, context: OutputPolicyContext, templates: set[str]
+    ) -> bool:
         if rule.provider and rule.provider != context.provider:
             return False
         if rule.command_mode and rule.command_mode != context.command_mode:
@@ -638,20 +705,34 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
             return False
         return True
 
-    def _resolve_builtin_automatic_output_decision(self, payload: str) -> OutputDecision | None:
+    def _resolve_builtin_automatic_output_decision(
+        self, payload: str
+    ) -> OutputDecision | None:
         templates = self._detect_output_policy_templates(payload)
         if "confirmation" in templates:
-            return OutputDecision(mode="result", source="automatic", rule_name="builtin:confirmation")
+            return OutputDecision(
+                mode="result", source="automatic", rule_name="builtin:confirmation"
+            )
         if "control_input" in templates:
-            return OutputDecision(mode="result", source="automatic", rule_name="builtin:control_input")
+            return OutputDecision(
+                mode="result", source="automatic", rule_name="builtin:control_input"
+            )
         if "short_qa" in templates:
-            return OutputDecision(mode="result", source="automatic", rule_name="builtin:short_qa")
+            return OutputDecision(
+                mode="result", source="automatic", rule_name="builtin:short_qa"
+            )
         if "repo_search" in templates:
-            return OutputDecision(mode="stream", source="automatic", rule_name="builtin:repo_search")
+            return OutputDecision(
+                mode="stream", source="automatic", rule_name="builtin:repo_search"
+            )
         if "test_command" in templates:
-            return OutputDecision(mode="stream", source="automatic", rule_name="builtin:test_command")
+            return OutputDecision(
+                mode="stream", source="automatic", rule_name="builtin:test_command"
+            )
         if "long_task" in templates:
-            return OutputDecision(mode="stream", source="automatic", rule_name="builtin:long_task")
+            return OutputDecision(
+                mode="stream", source="automatic", rule_name="builtin:long_task"
+            )
         return None
 
     @staticmethod
@@ -682,7 +763,9 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
         *,
         command_mode: str = "direct_text",
     ) -> OutputDecision | None:
-        context = self._get_output_policy_context(sid, channel_key, command_mode=command_mode)
+        context = self._get_output_policy_context(
+            sid, channel_key, command_mode=command_mode
+        )
         templates = self._detect_output_policy_templates(payload)
         for rule in self._output_policy_rules:
             if self._rule_matches_policy_context(rule, context, templates):
@@ -692,7 +775,9 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
                     rule_name=f"config:{rule.name}",
                 )
         if command_mode == "direct_text":
-            automatic_mode = self._resolve_automatic_output_mode(sid, payload, channel_key)
+            automatic_mode = self._resolve_automatic_output_mode(
+                sid, payload, channel_key
+            )
         else:
             automatic_mode = self._resolve_automatic_output_mode(
                 sid,
@@ -796,7 +881,9 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
             return ownership
         if ownership.control_channel_key is None or ownership.claimable:
             return self._set_session_owner(sid, channel_key)
-        raise RuntimeError(f"Session {sid} is owned by {ownership.control_channel_key}. Use /handoff first.")
+        raise RuntimeError(
+            f"Session {sid} is owned by {ownership.control_channel_key}. Use /handoff first."
+        )
 
     def _handoff_session(self, sid: int) -> SessionOwnership:
         ownership = SessionOwnership(
@@ -813,7 +900,10 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
             return [channel_key for channel_key, _ in self._channels.items()]
         targets: list[str] = []
         seen: set[str] = set()
-        for channel_key in (ownership.control_channel_key, ownership.result_channel_key):
+        for channel_key in (
+            ownership.control_channel_key,
+            ownership.result_channel_key,
+        ):
             if not channel_key or channel_key in seen:
                 continue
             if self._channels.get(channel_key) is None:
@@ -826,8 +916,16 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
 
     def _ownership_lines(self, sid: int) -> list[str]:
         ownership = self._session_ownership.get(sid)
-        owner = ownership.control_channel_key if ownership and ownership.control_channel_key else "(none)"
-        result_owner = ownership.result_channel_key if ownership and ownership.result_channel_key else "(none)"
+        owner = (
+            ownership.control_channel_key
+            if ownership and ownership.control_channel_key
+            else "(none)"
+        )
+        result_owner = (
+            ownership.result_channel_key
+            if ownership and ownership.result_channel_key
+            else "(none)"
+        )
         claimable = "yes" if ownership is None or ownership.claimable else "no"
         return [
             f"Owner: {owner}",
@@ -838,7 +936,12 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
     def _on_state_change(self, sid: int, old_state: str, new_state: str, status: dict):
         """Push notification when session state changes to something notable."""
         if not self._channels:
-            logger.warning("notify: no channels registered, session %s %s -> %s", sid, old_state, new_state)
+            logger.warning(
+                "notify: no channels registered, session %s %s -> %s",
+                sid,
+                old_state,
+                new_state,
+            )
             return
         channels_with_pending = self._channels_with_pending_for_session(sid)
         oldest_pending = self._oldest_pending_send(sid)
@@ -852,7 +955,11 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
         if preview and tool in ("opencode", "cursor"):
             preview = _clean_tool_preview(preview, limit=1200)
         target_channels = self._default_notification_channels(sid)
-        if stream_channel_key and stream_channel_key not in target_channels and self._channels.get(stream_channel_key) is not None:
+        if (
+            stream_channel_key
+            and stream_channel_key not in target_channels
+            and self._channels.get(stream_channel_key) is not None
+        ):
             target_channels.append(stream_channel_key)
         terminal_state = new_state in ("completed", "idle", "error", "stopped")
 
@@ -882,7 +989,9 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
                 if use_preview:
                     lines.append(self._format_pre(preview, channel_key, limit=800))
                 try:
-                    self._send_channel_message(channel_key, "\n".join(lines), parse_mode="HTML")
+                    self._send_channel_message(
+                        channel_key, "\n".join(lines), parse_mode="HTML"
+                    )
                 except Exception as e:
                     logger.exception("notify deliver to %s failed: %s", channel_key, e)
             else:
@@ -917,7 +1026,7 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
         escaped = html.escape(snippet)
         # 确保 escape 后不超过 Telegram 4096 限制（预留 ~400 字符给 header + 标签）
         while len(escaped) > 3600 and len(snippet) > 100:
-            snippet = snippet[-(len(snippet) - 200):]
+            snippet = snippet[-(len(snippet) - 200) :]
             escaped = html.escape(snippet)
         return f"<pre>{escaped}</pre>"
 
@@ -954,17 +1063,28 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
             "input_field_placeholder": "选择要启动的 CLI 工具",
         }
 
-    def _format_code(self, text: str, channel_key: str, *, is_tg: bool | None = None) -> str:
+    def _format_code(
+        self, text: str, channel_key: str, *, is_tg: bool | None = None
+    ) -> str:
         if self._channel_kind(channel_key, is_tg=is_tg) == "telegram":
             return self._tg_code(text)
         return text
 
-    def _format_bold(self, text: str, channel_key: str, *, is_tg: bool | None = None) -> str:
+    def _format_bold(
+        self, text: str, channel_key: str, *, is_tg: bool | None = None
+    ) -> str:
         if self._channel_kind(channel_key, is_tg=is_tg) == "telegram":
             return self._tg_bold(text)
         return text
 
-    def _format_pre(self, text: str, channel_key: str, *, limit: int = 3200, is_tg: bool | None = None) -> str:
+    def _format_pre(
+        self,
+        text: str,
+        channel_key: str,
+        *,
+        limit: int = 3200,
+        is_tg: bool | None = None,
+    ) -> str:
         if self._channel_kind(channel_key, is_tg=is_tg) == "telegram":
             return self._tg_pre(text, limit=limit)
         return text
@@ -979,7 +1099,10 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
         limit: int = 3200,
         is_tg: bool | None = None,
     ) -> None:
-        if self._channel_kind(channel_key, reply_fn=reply_fn, is_tg=is_tg) == "telegram":
+        if (
+            self._channel_kind(channel_key, reply_fn=reply_fn, is_tg=is_tg)
+            == "telegram"
+        ):
             text = self._format_pre(body, channel_key, limit=limit, is_tg=is_tg)
             if header:
                 text = f"{html.escape(header)}\n{text}"
@@ -996,12 +1119,15 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
             return
         reply_fn(body)
 
-    def _reply_info(self, channel_key: str, reply_fn, *, is_tg: bool | None = None) -> None:
+    def _reply_info(
+        self, channel_key: str, reply_fn, *, is_tg: bool | None = None
+    ) -> None:
         sessions = self.mgr.list_sessions()
         running = sum(
             1
             for session in sessions
-            if session.get("status") in ("running", "starting", "need_confirmation", "waiting_input", "idle")
+            if session.get("status")
+            in ("running", "starting", "need_confirmation", "waiting_input", "idle")
         )
         lines = [
             f"Boot: {self._boot_ts}",
@@ -1015,14 +1141,21 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
                 f"Active output: {self._format_session_output_decision(active_sid, self._get_effective_output_decision(active_sid))}"
             )
         owned_sessions = sorted(
-            sid for sid, ownership in self._session_ownership.items() if ownership.control_channel_key == channel_key
+            sid
+            for sid, ownership in self._session_ownership.items()
+            if ownership.control_channel_key == channel_key
         )
         if owned_sessions:
-            lines.append("Owned: " + ", ".join(f"session {sid}" for sid in owned_sessions))
-        if self._channel_kind(channel_key, reply_fn=reply_fn, is_tg=is_tg) == "telegram":
+            lines.append(
+                "Owned: " + ", ".join(f"session {sid}" for sid in owned_sessions)
+            )
+        if (
+            self._channel_kind(channel_key, reply_fn=reply_fn, is_tg=is_tg)
+            == "telegram"
+        ):
             tg_lines = [
                 f"Boot: {self._format_code(self._boot_ts, channel_key, is_tg=is_tg)}",
-                f"Dir: {self._format_code(self._work_dir, channel_key, is_tg=is_tg)}",
+                f"Dir: {self._format_code(_shorten_dir(self._work_dir), channel_key, is_tg=is_tg)}",
                 f"Sessions: {self._format_bold(str(len(sessions)), channel_key, is_tg=is_tg)} total, "
                 f"{self._format_bold(str(running), channel_key, is_tg=is_tg)} active",
             ]
@@ -1036,7 +1169,9 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
                 )
             if owned_sessions:
                 joined = ", ".join(f"session {sid}" for sid in owned_sessions)
-                tg_lines.append(f"Owned: {self._format_code(joined, channel_key, is_tg=is_tg)}")
+                tg_lines.append(
+                    f"Owned: {self._format_code(joined, channel_key, is_tg=is_tg)}"
+                )
             self._reply_channel_message(
                 channel_key,
                 reply_fn,
@@ -1047,7 +1182,9 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
             return
         reply_fn("\n".join(lines))
 
-    def _reply_help(self, topic: str, channel_key: str, reply_fn, *, is_tg: bool | None = None) -> None:
+    def _reply_help(
+        self, topic: str, channel_key: str, reply_fn, *, is_tg: bool | None = None
+    ) -> None:
         channel_kind = self._channel_kind(channel_key, reply_fn=reply_fn, is_tg=is_tg)
         is_telegram = channel_kind == "telegram"
         is_weixin = channel_kind == "weixin"
@@ -1067,10 +1204,17 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
             else:
                 self._reply_help_cursor_cli(reply_fn)
             return
-        self._command_error(channel_key, reply_fn, "Unknown help topic. Try /help or /help cursor.")
+        self._command_error(
+            channel_key, reply_fn, "Unknown help topic. Try /help or /help cursor."
+        )
 
-    def _reply_cli_picker(self, channel_key: str, reply_fn, *, is_tg: bool | None = None) -> None:
-        if self._channel_kind(channel_key, reply_fn=reply_fn, is_tg=is_tg) == "telegram":
+    def _reply_cli_picker(
+        self, channel_key: str, reply_fn, *, is_tg: bool | None = None
+    ) -> None:
+        if (
+            self._channel_kind(channel_key, reply_fn=reply_fn, is_tg=is_tg)
+            == "telegram"
+        ):
             self._reply_channel_message(
                 channel_key,
                 reply_fn,
@@ -1091,13 +1235,26 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
         reply_fn,
         *,
         is_tg: bool | None = None,
+        hidden_count: int = 0,
     ) -> None:
-        if self._channel_kind(channel_key, reply_fn=reply_fn, is_tg=is_tg) == "telegram":
+        hint = f"({hidden_count} hidden; use /ls --all)" if hidden_count > 0 else None
+        if (
+            self._channel_kind(channel_key, reply_fn=reply_fn, is_tg=is_tg)
+            == "telegram"
+        ):
             lines = [self._format_code(target, channel_key, is_tg=is_tg)]
-            lines.extend(f"📁 {self._format_code(name + '/', channel_key, is_tg=is_tg)}" for name in dirs)
-            lines.extend(f"📄 {self._format_code(name, channel_key, is_tg=is_tg)}" for name in files)
+            lines.extend(
+                f"📁 {self._format_code(name + '/', channel_key, is_tg=is_tg)}"
+                for name in dirs
+            )
+            lines.extend(
+                f"📄 {self._format_code(name, channel_key, is_tg=is_tg)}"
+                for name in files
+            )
             if not dirs and not files:
                 lines.append("(empty)")
+            if hint:
+                lines.append(hint)
             self._reply_channel_message(
                 channel_key,
                 reply_fn,
@@ -1111,6 +1268,8 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
         lines.extend(f"📄 {name}" for name in files)
         if not dirs and not files:
             lines.append("(empty)")
+        if hint:
+            lines.append(hint)
         reply_fn("\n".join(lines))
 
     def _reply_session_list(
@@ -1121,16 +1280,27 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
         *,
         is_tg: bool | None = None,
     ) -> None:
-        if self._channel_kind(channel_key, reply_fn=reply_fn, is_tg=is_tg) == "telegram":
+        if (
+            self._channel_kind(channel_key, reply_fn=reply_fn, is_tg=is_tg)
+            == "telegram"
+        ):
             lines = [self._format_bold("Sessions", channel_key, is_tg=is_tg)]
             for session in sessions:
                 active = " ◀" if self._active.get(channel_key) == session["id"] else ""
-                status = session["status"] if isinstance(session["status"], str) else session["status"].value
+                status = (
+                    session["status"]
+                    if isinstance(session["status"], str)
+                    else session["status"].value
+                )
                 icon = self._ICON.get(status, "❔")
                 tool = session.get("tool") or session["command"]
-                sid_label = self._format_code(f"[{session['id']}]", channel_key, is_tg=is_tg)
+                sid_label = self._format_code(
+                    f"[{session['id']}]", channel_key, is_tg=is_tg
+                )
                 status_label = self._format_bold(status, channel_key, is_tg=is_tg)
-                lines.append(f"{icon} {sid_label} {html.escape(tool)} - {status_label}{active}")
+                lines.append(
+                    f"{icon} {sid_label} {html.escape(tool)} - {status_label}{active}"
+                )
             self._reply_channel_message(
                 channel_key,
                 reply_fn,
@@ -1142,8 +1312,14 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
         lines = []
         for session in sessions:
             mark = " *" if self._active.get(channel_key) == session["id"] else ""
-            status = session["status"] if isinstance(session["status"], str) else session["status"].value
-            lines.append(f"  [{session['id']}] {session.get('tool') or session['command']} | {status}{mark}")
+            status = (
+                session["status"]
+                if isinstance(session["status"], str)
+                else session["status"].value
+            )
+            lines.append(
+                f"  [{session['id']}] {session.get('tool') or session['command']} | {status}{mark}"
+            )
         reply_fn("Sessions:\n" + "\n".join(lines))
 
     # ---- Resolve session ID ----
@@ -1154,7 +1330,9 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
             return int(parts[idx])
         return self._active.get(channel_key)
 
-    def _require_sid(self, parts: list[str], channel_key: str, reply_fn, idx: int = 1) -> int | None:
+    def _require_sid(
+        self, parts: list[str], channel_key: str, reply_fn, idx: int = 1
+    ) -> int | None:
         """Resolve sid, reply error if none. Returns sid or None."""
         sid = self._resolve(parts, channel_key, idx)
         if sid is None:
@@ -1167,7 +1345,9 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
             )
         return sid
 
-    def _split_command(self, text: str, reply_fn, channel_key: str | None = None) -> list[str] | None:
+    def _split_command(
+        self, text: str, reply_fn, channel_key: str | None = None
+    ) -> list[str] | None:
         try:
             return shlex.split(text)
         except ValueError as e:
@@ -1177,7 +1357,9 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
                 reply_fn(f"Invalid command: {e}")
             return None
 
-    def _raise_or_reply_agent_error(self, channel_key: str, reply_fn, error: AgentError) -> None:
+    def _raise_or_reply_agent_error(
+        self, channel_key: str, reply_fn, error: AgentError
+    ) -> None:
         if self._is_tool_channel(channel_key):
             raise AgentErrorException(error)
         reply_fn(error.message)
@@ -1239,7 +1421,9 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
 
     # ---- 核心消息处理 ----
 
-    def _handle_message(self, text: str, channel_key: str, reply_fn, is_tg: bool = False) -> None:
+    def _handle_message(
+        self, text: str, channel_key: str, reply_fn, is_tg: bool = False
+    ) -> None:
         text = text.strip()
         if not text:
             return
@@ -1251,7 +1435,9 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
             return
         command_mode = "direct_text"
         if text.startswith("/"):
-            if not self._channel_allows_unknown_slash_fallback(channel_key, reply_fn=reply_fn, is_tg=is_tg) or is_known_command_text(text):
+            if not self._channel_allows_unknown_slash_fallback(
+                channel_key, reply_fn=reply_fn, is_tg=is_tg
+            ) or is_known_command_text(text):
                 self._handle_command(text, channel_key, reply_fn, is_tg)
                 return
             command_mode = "slash_fallback"
@@ -1267,10 +1453,14 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
         if sid:
             try:
                 self.send_to_session(sid, text, channel_key, command_mode=command_mode)
-                if not self._channel_quiet_direct_send_ack(channel_key, reply_fn=reply_fn, is_tg=is_tg):
+                if not self._channel_quiet_direct_send_ack(
+                    channel_key, reply_fn=reply_fn, is_tg=is_tg
+                ):
                     reply_fn(f"[session {sid}] sent")
             except RuntimeError as e:
-                self._raise_or_reply_exception(channel_key, reply_fn, e, message=f"Session {sid}: {e}")
+                self._raise_or_reply_exception(
+                    channel_key, reply_fn, e, message=f"Session {sid}: {e}"
+                )
                 # "still processing" 仅表示忙，不丢会话；仅进程已停止等才清除 active
                 if "still processing" not in str(e).lower():
                     self._active.pop(channel_key, None)
@@ -1299,7 +1489,8 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
         # TTL 设为 2 小时（长任务可能执行很久），而非 30 分钟
         max_ttl = max(PENDING_SENDS_TTL_SECONDS, 2 * 60 * 60)
         self._pending_sends[:] = [
-            p for p in self._pending_sends
+            p
+            for p in self._pending_sends
             if not p.delivered and (now - p.sent_at) <= max_ttl
         ]
         if len(self._pending_sends) <= PENDING_SENDS_MAX:
@@ -1313,6 +1504,61 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
                 PENDING_SENDS_MAX,
                 overflow,
             )
+
+    def request_shutdown(self) -> None:
+        """从任意线程请求进程退出：让各通道 runner 停止接收并正常收尾。
+
+        ``/exit``、``/reboot`` 可能在非主线程里被处理（HTTP 是每请求一个线程），
+        在那里 ``sys.exit()`` 只会杀掉当前线程、进程继续存活。所以先在这里主动
+        停掉服务端循环，runner 的 ``finally`` 收尾后 ``asyncio.run()`` 自然返回。
+        """
+        for name, channel in list(self._http_channels.items()):
+            try:
+                channel.shutdown()
+            except Exception as e:
+                logger.warning("http channel '%s' shutdown failed: %s", name, e)
+
+    def _prune_ephemeral_channels(
+        self,
+        activity,
+        registered_keys,
+        *,
+        max_entries: int,
+        idle_ttl_seconds: float,
+        on_evict=None,
+        now: float | None = None,
+    ) -> None:
+        """限制临时通道（HTTP sender / WeChat user）状态的增长。
+
+        ``activity`` 是 channel_key -> 最近活跃时间的有序映射（最旧在前）。先清除超过
+        ``idle_ttl_seconds`` 未活跃的条目，再在仍超过 ``max_entries`` 时从最旧开始逐出，
+        被逐出的 key 会同步从 ``registered_keys`` 移除并触发 ``on_evict`` 回调。
+        """
+        now = time.time() if now is None else now
+        for key in [k for k, ts in activity.items() if (now - ts) > idle_ttl_seconds]:
+            activity.pop(key, None)
+            registered_keys.discard(key)
+            if on_evict is not None:
+                on_evict(key)
+        while len(activity) > max_entries:
+            oldest_key = next(iter(activity))
+            activity.pop(oldest_key, None)
+            registered_keys.discard(oldest_key)
+            if on_evict is not None:
+                on_evict(oldest_key)
+
+    def _observe_background_delivery_future(self, future, *, label: str) -> None:
+        """为后台投递的 Future 注册异常回调，避免 fire-and-forget 发送静默丢结果。"""
+
+        def _done(fut) -> None:
+            try:
+                exc = fut.exception()
+            except Exception:
+                return
+            if exc is not None:
+                logger.error("%s failed: %s", label, exc)
+
+        future.add_done_callback(_done)
 
     def send_to_session(
         self,
@@ -1369,7 +1615,11 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
             # 全部内容都是状态行（Thinking.../Done 等），不值得投递
             return
         with self._pending_sends_lock:
-            undelivered = [ps for ps in self._pending_sends if ps.session_id == sid and not ps.delivered]
+            undelivered = [
+                ps
+                for ps in self._pending_sends
+                if ps.session_id == sid and not ps.delivered
+            ]
             if not undelivered:
                 return
             # One turn = one message: deliver only to the oldest pending
@@ -1379,7 +1629,9 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
             # 通道已注销时直接丢弃该 pending，避免旧消息长期占住队首导致后续回复饥饿。
             with self._pending_sends_lock:
                 self._pending_sends[:] = [
-                    pending for pending in self._pending_sends if pending.msg_id != target.msg_id
+                    pending
+                    for pending in self._pending_sends
+                    if pending.msg_id != target.msg_id
                 ]
             logger.warning(
                 "turn_complete channel missing: session=%s channel=%s msg_id=%s",
@@ -1393,17 +1645,51 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
                 msg = f"📩 <b>Session {sid}</b> reply:\n{self._format_pre(snippet, target.channel_key, limit=1500)}"
                 self._send_channel_message(target.channel_key, msg, parse_mode="HTML")
             else:
-                self._send_channel_message(target.channel_key, f"[session {sid} reply]\n{snippet}")
+                self._send_channel_message(
+                    target.channel_key, f"[session {sid} reply]\n{snippet}"
+                )
             _log_deliver_to_user(sid, target.channel_key, snippet)
         except Exception as e:
-            logger.warning("turn_complete delivery to %s failed: %s", target.channel_key, e)
+            # 投递失败不再静默重试到地老天荒：累计失败次数，达到上限后丢弃该 pending，
+            # 否则它会一直占住队首，让同一会话后续的回复永远得不到投递（队首饥饿）。
+            with self._pending_sends_lock:
+                for pending in self._pending_sends:
+                    if pending.msg_id == target.msg_id:
+                        pending.fail_count += 1
+                        fail_count = pending.fail_count
+                        break
+                else:
+                    fail_count = 0
+                if fail_count >= PENDING_SEND_MAX_DELIVERY_FAILURES:
+                    self._pending_sends[:] = [
+                        pending
+                        for pending in self._pending_sends
+                        if pending.msg_id != target.msg_id
+                    ]
+                    logger.warning(
+                        "turn_complete delivery dropped after %d failures: session=%s channel=%s msg_id=%s",
+                        fail_count,
+                        sid,
+                        target.channel_key,
+                        target.msg_id,
+                    )
+                else:
+                    logger.warning(
+                        "turn_complete delivery to %s failed (attempt %d/%d): %s",
+                        target.channel_key,
+                        fail_count,
+                        PENDING_SEND_MAX_DELIVERY_FAILURES,
+                        e,
+                    )
             return
         with self._pending_sends_lock:
             for pending in self._pending_sends:
                 if pending.msg_id == target.msg_id:
                     pending.delivered = True
                     break
-            self._pending_sends[:] = [ps for ps in self._pending_sends if not ps.delivered]
+            self._pending_sends[:] = [
+                ps for ps in self._pending_sends if not ps.delivered
+            ]
 
     def _ensure_tool_loop(self) -> asyncio.AbstractEventLoop:
         if self._tool_loop and self._tool_loop.is_running():
@@ -1429,18 +1715,24 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
         return self._tool_loop
 
     def handle_tool_message(self, text: str, channel_key: str = "tool:default") -> str:
-        return self.handle_tool_message_structured(text, channel_key=channel_key)["reply_text"]
+        return self.handle_tool_message_structured(text, channel_key=channel_key)[
+            "reply_text"
+        ]
 
     @staticmethod
     def _tool_status_from_reply(reply_text: str) -> str:
         """Fallback only. Prefer structured AgentError for status; do not use reply text as primary failure signal."""
         lowered = reply_text.lower()
-        if any(token in lowered for token in ["not found", "failed", "invalid", "error", "usage:"]):
+        if any(
+            token in lowered
+            for token in ["not found", "failed", "invalid", "error", "usage:"]
+        ):
             return "error"
         return "ok"
 
-
-    def handle_tool_message_structured(self, text: str, channel_key: str = "tool:default") -> dict:
+    def handle_tool_message_structured(
+        self, text: str, channel_key: str = "tool:default"
+    ) -> dict:
         self._ensure_tool_loop()
         action = tool_action_from_input(text)
         kind = tool_kind_from_action(action)
@@ -1464,7 +1756,9 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
             try:
                 status = self.mgr.get_status(active_session_id)
                 default_output = self._get_session_output_decision(active_session_id)
-                effective_output = self._get_effective_output_decision(active_session_id)
+                effective_output = self._get_effective_output_decision(
+                    active_session_id
+                )
                 active_session = {
                     "session_id": status["session_id"],
                     "tool": status.get("tool") or status["command"],
@@ -1482,7 +1776,13 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
                     "effective_output_source": effective_output.source,
                     "effective_output_rule": effective_output.rule_name,
                 }
-                if status["state"] in {"starting", "running", "waiting_input", "need_confirmation", "idle"}:
+                if status["state"] in {
+                    "starting",
+                    "running",
+                    "waiting_input",
+                    "need_confirmation",
+                    "idle",
+                }:
                     status_hint = (
                         f"Session {active_session_id} is {status['state']}. "
                         "The request was accepted; poll with /status, /output, /logs, or /watch if you need more progress."
@@ -1495,7 +1795,9 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
             logger.info(
                 "tool message error: %s",
                 agent_error.message,
-                extra=audit_extra(error_code=agent_error.code, provider=agent_error.provider),
+                extra=audit_extra(
+                    error_code=agent_error.code, provider=agent_error.provider
+                ),
             )
         return {
             "ok": tool_status == "ok",
@@ -1510,8 +1812,12 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
             "active_session": active_session,
             "status_hint": status_hint,
             "error": agent_error.to_dict() if agent_error else None,
-            "next_suggested_commands": tool_next_suggested_commands(action, active_session, tool_status),
-            "next_suggested_reason": tool_next_suggested_reason(action, active_session, tool_status),
+            "next_suggested_commands": tool_next_suggested_commands(
+                action, active_session, tool_status
+            ),
+            "next_suggested_reason": tool_next_suggested_reason(
+                action, active_session, tool_status
+            ),
             "gate_bypassed": True,
         }
 
@@ -1527,15 +1833,23 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
         if event is not None:
             event.set()
 
-    def _handle_command(self, text: str, channel_key: str, reply_fn, is_tg: bool = False) -> None:
+    def _handle_command(
+        self, text: str, channel_key: str, reply_fn, is_tg: bool = False
+    ) -> None:
         handle_command(self, text, channel_key, reply_fn, is_tg=is_tg)
 
     # ---- 格式化输出 ----
 
     _ICON = {
-        "starting": "🔄", "running": "⚙️", "need_confirmation": "❓",
-        "waiting_input": "✏️", "idle": "💤", "completed": "✅",
-        "error": "❌", "stopped": "⏹", "unknown": "❔",
+        "starting": "🔄",
+        "running": "⚙️",
+        "need_confirmation": "❓",
+        "waiting_input": "✏️",
+        "idle": "💤",
+        "completed": "✅",
+        "error": "❌",
+        "stopped": "⏹",
+        "unknown": "❔",
     }
 
     def _reply_status(self, sid: int, reply_fn, is_tg: bool, header: str = "Status"):
@@ -1548,21 +1862,34 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
         default_output = self._get_session_output_decision(sid)
         effective_output = self._get_effective_output_decision(sid)
 
-        if self._channel_kind(channel_key, reply_fn=reply_fn, is_tg=is_tg) == "telegram":
+        if (
+            self._channel_kind(channel_key, reply_fn=reply_fn, is_tg=is_tg)
+            == "telegram"
+        ):
             lines = [
                 f"{icon} <b>{html.escape(header)}</b> - Session {sid}",
                 f"Tool: <code>{html.escape(tool_name)}</code>  Dir: <code>{html.escape(st['cwd'])}</code>",
                 f"State: <b>{html.escape(state)}</b>  Running: {'Yes' if st['running'] else 'No'}",
                 html.escape(st["display_text"]),
-                html.escape(f"Default output: {self._format_output_decision(default_output)}"),
-                html.escape(f"Effective output: {self._format_output_decision(effective_output)}"),
+                html.escape(
+                    f"Default output: {self._format_output_decision(default_output)}"
+                ),
+                html.escape(
+                    f"Effective output: {self._format_output_decision(effective_output)}"
+                ),
             ]
             lines.extend(html.escape(line) for line in ownership_lines)
             if st["last_user_input"]:
-                lines.append(f"Input: <code>{html.escape(st['last_user_input'][:80])}</code>")
+                lines.append(
+                    f"Input: <code>{html.escape(st['last_user_input'][:80])}</code>"
+                )
             if st["last_output_preview"]:
                 lines.append("Output:")
-                lines.append(self._format_pre(st["last_output_preview"], channel_key, limit=300, is_tg=is_tg))
+                lines.append(
+                    self._format_pre(
+                        st["last_output_preview"], channel_key, limit=300, is_tg=is_tg
+                    )
+                )
             self._reply_channel_message(
                 channel_key,
                 reply_fn,
@@ -1599,7 +1926,9 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
         self._register_channel(channel_key, reply, kind="cli")
         try:
             if not sys.stdin.isatty():
-                print("Non-interactive stdin detected. Exiting... stopping active sessions.")
+                print(
+                    "Non-interactive stdin detected. Exiting... stopping active sessions."
+                )
                 self.mgr.stop_all()
                 return
             loop = asyncio.get_event_loop()
@@ -1617,7 +1946,9 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
 
     async def run_tool(self):
         print("=== CodeCLI Tool Mode ===")
-        print("Tool runtime ready. Use the shared tool adapter to send messages. Ctrl+C to exit.\n")
+        print(
+            "Tool runtime ready. Use the shared tool adapter to send messages. Ctrl+C to exit.\n"
+        )
 
         loop = asyncio.get_event_loop()
         self.mgr.set_loop(loop)
@@ -1644,14 +1975,21 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
         chat_id = str(tg_cfg.get("chatId") or "").strip()
         bot = TelegramBot(token=tg_cfg["botToken"], chat_id=chat_id)
 
-        # Auto-discover chatId if not configured
+        # Auto-discover chatId if not configured. When bindToken is set, require the
+        # operator to send `/bind <token>` so a third party cannot bind the bot first.
+        bind_token = str(tg_cfg.get("bindToken") or "").strip()
+        bind_token_env = str(tg_cfg.get("bindTokenEnv") or "").strip()
+        if bind_token_env:
+            bind_token = os.getenv(bind_token_env, "").strip()
         if not chat_id:
             try:
-                chat_id = bot.discover_chat_id(timeout=120)
+                chat_id = bot.discover_chat_id(timeout=120, bind_token=bind_token)
                 # Write back to config
                 tg_cfg["chatId"] = chat_id
                 self._save_config()
-                logger.info("chatId auto-discovered and saved for telegram chat '%s'", chat_name)
+                logger.info(
+                    "chatId auto-discovered and saved for telegram chat '%s'", chat_name
+                )
             except RuntimeError as e:
                 logger.error("chatId auto-discover failed: %s", e)
                 return
@@ -1660,12 +1998,18 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
         channel_key = f"telegram:{chat_name}"
         self._telegram_bots[channel_key] = bot
 
-        def _send_once(text: str, parse_mode: str | None, reply_markup: dict | None = None):
+        def _send_once(
+            text: str, parse_mode: str | None, reply_markup: dict | None = None
+        ):
             try:
                 bot.send_msg(text, parse_mode=parse_mode, reply_markup=reply_markup)
             except Exception as e:
                 if parse_mode:
-                    logger.warning("tg send error with parse_mode=%s: %s; retry plain text", parse_mode, e)
+                    logger.warning(
+                        "tg send error with parse_mode=%s: %s; retry plain text",
+                        parse_mode,
+                        e,
+                    )
                     try:
                         bot.send_msg(text, reply_markup=reply_markup)
                         return
@@ -1674,7 +2018,9 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
                         return
                 logger.error("tg send error: %s", e)
 
-        def reply(text: str, parse_mode: str | None = None, reply_markup: dict | None = None):
+        def reply(
+            text: str, parse_mode: str | None = None, reply_markup: dict | None = None
+        ):
             MAX_LEN = 4000
             if len(text) <= MAX_LEN:
                 _send_once(text, parse_mode, reply_markup)
@@ -1766,9 +2112,22 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
             message_field=http_cfg["message_field"],
             message_path=http_cfg["message_path"],
             events_path=http_cfg["events_path"],
+            events_store_path=http_cfg["events_store_path"] or None,
+            max_events_per_sender=http_cfg["max_events_per_sender"],
         )
         self._http_channels[channel_name] = channel
         registered_keys: set[str] = set()
+        channel_activity: OrderedDict[str, float] = OrderedDict()
+
+        def _evict_channel(evicted_key: str) -> None:
+            # 同时丢掉 HTTPChannel 侧按 sender 累积的事件与丢弃计数，
+            # 否则 sender 总数仍会无上限增长（只限住了每 sender 的事件数）。
+            sender = evicted_key.rsplit(":", 1)[-1]
+            try:
+                channel.discard_sender(sender)
+            except ValueError:
+                pass
+            self._unregister_channel(evicted_key)
 
         def on_message(sender: str, text: str) -> None:
             reply = channel.reply_callback(sender)
@@ -1786,6 +2145,15 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
                     },
                 )
                 registered_keys.add(channel_key)
+            channel_activity[channel_key] = time.time()
+            channel_activity.move_to_end(channel_key)
+            self._prune_ephemeral_channels(
+                channel_activity,
+                registered_keys,
+                max_entries=EPHEMERAL_CHANNEL_MAX_ENTRIES,
+                idle_ttl_seconds=EPHEMERAL_CHANNEL_IDLE_TTL_SECONDS,
+                on_evict=_evict_channel,
+            )
             logger.info("http recv %s", _summarize_inbound_message_for_log(text))
             self._handle_message(text, channel_key, reply, is_tg=False)
 
@@ -1802,7 +2170,9 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
         def run_server() -> None:
             try:
                 channel.serve_forever(on_message)
-            except BaseException as exc:  # pragma: no cover - surfaced in async loop below
+            except (
+                BaseException
+            ) as exc:  # pragma: no cover - surfaced in async loop below
                 worker_errors.append(exc)
 
         worker = threading.Thread(
@@ -1872,7 +2242,9 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
             wx_cfg = load_weixin_channel_config(channel_name, self._config_path)
 
         if not wx_cfg["token"] or not wx_cfg["account_id"]:
-            logger.error("WeChat channel '%s' has no token or account_id.", channel_name)
+            logger.error(
+                "WeChat channel '%s' has no token or account_id.", channel_name
+            )
             return
 
         api = WeixinApiClient(base_url=wx_cfg["base_url"], token=wx_cfg["token"])
@@ -1887,16 +2259,31 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
                 rendered = str(text).strip()
                 if not rendered:
                     return
-                chunks = [rendered[i:i + _WX_MAX_MSG_LEN] for i in range(0, len(rendered), _WX_MAX_MSG_LEN)]
+                chunks = [
+                    rendered[i : i + _WX_MAX_MSG_LEN]
+                    for i in range(0, len(rendered), _WX_MAX_MSG_LEN)
+                ]
                 for chunk in chunks:
-                    asyncio.run_coroutine_threadsafe(
-                        api.send_message(user_id, ctx_token_holder[0], chunk, account_id=account_id),
+                    future = asyncio.run_coroutine_threadsafe(
+                        api.send_message(
+                            user_id, ctx_token_holder[0], chunk, account_id=account_id
+                        ),
                         loop,
+                    )
+                    # 观察后台发送结果，避免网络异常/超时静默丢结果。
+                    self._observe_background_delivery_future(
+                        future, label=f"Weixin send to {user_id}"
                     )
 
             return reply
 
-        user_reply_cache: dict[str, tuple] = {}
+        user_reply_cache: OrderedDict[str, tuple] = OrderedDict()
+        channel_activity: OrderedDict[str, float] = OrderedDict()
+
+        def _evict_weixin_channel(evicted_key: str) -> None:
+            # evicted_key 是 channel_key（weixin:<name>:<from_user_id>）。
+            user_reply_cache.pop(evicted_key.rsplit(":", 1)[-1], None)
+            self._unregister_channel(evicted_key)
 
         def on_message(from_user_id: str, context_token: str, text: str) -> None:
             channel_key = f"weixin:{channel_name}:{from_user_id}"
@@ -1908,6 +2295,16 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
             else:
                 reply_fn, ctx_holder = user_reply_cache[from_user_id]
                 ctx_holder[0] = context_token
+            channel_activity[channel_key] = time.time()
+            channel_activity.move_to_end(channel_key)
+            # 限制长期运行时按用户缓存与 channel 注册的增长。
+            self._prune_ephemeral_channels(
+                channel_activity,
+                registered_keys,
+                max_entries=EPHEMERAL_CHANNEL_MAX_ENTRIES,
+                idle_ttl_seconds=EPHEMERAL_CHANNEL_IDLE_TTL_SECONDS,
+                on_evict=_evict_weixin_channel,
+            )
 
             if channel_key not in registered_keys:
                 self._register_channel(
@@ -1931,11 +2328,16 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
             self._handle_message(text, channel_key, reply_fn, is_tg=False)
 
         monitor = WeixinMonitor(
-            api=api, account_id=account_id, state_dir=state_dir, on_message=on_message,
+            api=api,
+            account_id=account_id,
+            state_dir=state_dir,
+            on_message=on_message,
         )
         self._weixin_monitors[channel_name] = monitor
 
-        logger.info("WeChat channel listening name=%s account=%s", channel_name, account_id)
+        logger.info(
+            "WeChat channel listening name=%s account=%s", channel_name, account_id
+        )
         print(f"微信渠道已启动 (channel={channel_name}, account={account_id})")
 
         loop = asyncio.get_running_loop()
@@ -1974,7 +2376,9 @@ class Chat(ChatHelpMixin, ChatFileMixin, ChatProviderMixin, MessageGateMixin, Wo
         elif normalized.startswith("http"):
             _, _, http_channel_name, _ = self._get_default_channel_config()
             if ":" in channel:
-                http_channel_name = channel.split(":", 1)[1].strip() or http_channel_name
+                http_channel_name = (
+                    channel.split(":", 1)[1].strip() or http_channel_name
+                )
             await self.run_http(http_channel_name)
         elif normalized.startswith("weixin"):
             _, _, _, wx_channel_name = self._get_default_channel_config()

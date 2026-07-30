@@ -1,9 +1,43 @@
 from __future__ import annotations
 
+import queue as queue_module
+import time
+
 from ..logger import logger
+
+# 事件丢弃日志节流间隔（秒），避免高频丢弃刷爆日志。与 manager 中的队列常量保持独立，
+# 定义在此避免 manager <- manager_features.notify 的循环导入。
+EVENT_QUEUE_DROP_LOG_INTERVAL = 5.0
 
 
 class SessionManagerNotifyMixin:
+    def _enqueue_event(self, item) -> None:
+        """非阻塞入队统一事件队列；队列满时丢弃当前这条而不是阻塞生产者线程。
+
+        watcher/notify 在会话线程里运行，若因队列满而阻塞会反过来卡住会话状态推进。
+
+        这里丢“最新”而非“最旧”：统一队列存在的理由就是保证同一 session 的
+        state_change 先于 turn_complete 到达 Chat 层（否则 pending_send 去重会失效）。
+        丢最旧恰好会拿掉配套的 state_change，把已入队事件的因果顺序撞碎；丢最新则
+        只是这一条不投递，已在队列里的序列仍然自洽。
+        """
+        try:
+            self._event_queue.put_nowait(item)
+            return
+        except queue_module.Full:
+            pass
+        self._event_queue_dropped = getattr(self, "_event_queue_dropped", 0) + 1
+        now = time.time()
+        if (
+            now - getattr(self, "_event_queue_last_drop_log", 0.0)
+            >= EVENT_QUEUE_DROP_LOG_INTERVAL
+        ):
+            self._event_queue_last_drop_log = now
+            logger.warning(
+                "event queue full, dropped newest (total dropped=%s)",
+                self._event_queue_dropped,
+            )
+
     def _event_worker(self) -> None:
         """Process notify and turn-complete events in order."""
         while True:
@@ -32,7 +66,7 @@ class SessionManagerNotifyMixin:
         if not self._on_turn_complete:
             return
         try:
-            self._event_queue.put(("turn", (sid, delta_text)))
+            self._enqueue_event(("turn", (sid, delta_text)))
         except Exception as e:
             logger.warning("turn_complete enqueue failed: %s", e)
 
@@ -50,14 +84,28 @@ class SessionManagerNotifyMixin:
 
     def get_watch_sids(self, channel_key: str) -> list[int]:
         with self._lock:
-            return [sid for sid, channels in self._watchers.items() if channel_key in channels]
+            return [
+                sid
+                for sid, channels in self._watchers.items()
+                if channel_key in channels
+            ]
 
     def is_watched(self, session_id: int) -> bool:
         with self._lock:
             return bool(self._watchers.get(session_id))
 
-    def _notify(self, sid: int, old_state: str, new_state: str, preview_override: str | None = None):
-        if not (self._on_state_change and new_state in self._notify_states and old_state != new_state):
+    def _notify(
+        self,
+        sid: int,
+        old_state: str,
+        new_state: str,
+        preview_override: str | None = None,
+    ):
+        if not (
+            self._on_state_change
+            and new_state in self._notify_states
+            and old_state != new_state
+        ):
             return
         logger.info("notify: session %s %s -> %s", sid, old_state, new_state)
         try:
@@ -66,7 +114,7 @@ class SessionManagerNotifyMixin:
                 status["last_output_preview"] = preview_override
             if self.is_watched(sid) and new_state not in ("completed", "idle"):
                 status["last_output_preview"] = ""
-            self._event_queue.put(("notify", (sid, old_state, new_state, status)))
+            self._enqueue_event(("notify", (sid, old_state, new_state, status)))
         except Exception as e:
             logger.error("notify error: %s", e)
 
@@ -117,7 +165,7 @@ class SessionManagerNotifyMixin:
                 return
             watchers = set(watchers)
         try:
-            self._event_queue.put(("watch", (sid, text, watchers)))
+            self._enqueue_event(("watch", (sid, text, watchers)))
         except Exception as e:
             logger.warning("watch notify enqueue failed: %s", e)
 

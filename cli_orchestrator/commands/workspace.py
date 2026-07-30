@@ -5,7 +5,9 @@ import os
 from ..protocol import AgentErrorCategory, AgentErrorCode
 
 
-def _resolve_existing_directory(chat, raw_path: str | None, channel_key: str, reply_fn) -> str | None:
+def _resolve_existing_directory(
+    chat, raw_path: str | None, channel_key: str, reply_fn
+) -> str | None:
     try:
         target = chat._resolve_dir_path(raw_path)
     except ValueError as e:
@@ -17,7 +19,9 @@ def _resolve_existing_directory(chat, raw_path: str | None, channel_key: str, re
     return target
 
 
-def _list_directory_entries(chat, target: str, channel_key: str, reply_fn) -> tuple[list[str], list[str]] | None:
+def _list_directory_entries(
+    chat, target: str, channel_key: str, reply_fn
+) -> tuple[list[str], list[str]] | None:
     try:
         entries = sorted(os.listdir(target))
     except PermissionError:
@@ -48,7 +52,10 @@ def _list_directory_entries(chat, target: str, channel_key: str, reply_fn) -> tu
             files.append(entry)
     return dirs, files
 
-def handle_workspace_command(chat, cmd: str, parts: list[str], channel_key: str, reply_fn, is_tg: bool) -> bool:
+
+def handle_workspace_command(
+    chat, cmd: str, parts: list[str], channel_key: str, reply_fn, is_tg: bool
+) -> bool:
     if cmd == "/cat":
         chat._handle_cat(parts, channel_key, reply_fn, is_tg)
         return True
@@ -62,14 +69,38 @@ def handle_workspace_command(chat, cmd: str, parts: list[str], channel_key: str,
         return True
 
     if cmd == "/ls":
-        target = _resolve_existing_directory(chat, parts[1] if len(parts) > 1 else None, channel_key, reply_fn)
+        # 解析 --all 标志：默认隐藏 . 开头的文件/目录，并提示可用 /ls --all 查看。
+        args = [p for p in parts[1:]]
+        show_all = False
+        if "--all" in args:
+            show_all = True
+            args.remove("--all")
+        target = _resolve_existing_directory(
+            chat, args[0] if args else None, channel_key, reply_fn
+        )
         if target is None:
             return True
         listed = _list_directory_entries(chat, target, channel_key, reply_fn)
         if listed is None:
             return True
         dirs, files = listed
-        chat._reply_directory_listing(channel_key, target, dirs, files, reply_fn, is_tg=is_tg)
+        hidden_count = 0
+        if not show_all:
+            visible_dirs = [d for d in dirs if not d.startswith(".")]
+            visible_files = [f for f in files if not f.startswith(".")]
+            hidden_count = (len(dirs) - len(visible_dirs)) + (
+                len(files) - len(visible_files)
+            )
+            dirs, files = visible_dirs, visible_files
+        chat._reply_directory_listing(
+            channel_key,
+            target,
+            dirs,
+            files,
+            reply_fn,
+            is_tg=is_tg,
+            hidden_count=hidden_count,
+        )
         return True
 
     if cmd == "/cd":

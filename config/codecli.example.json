@@ -17,13 +17,16 @@
                 "senderField": "sender",
                 "messageField": "text",
                 "messagePath": "/message",
-                "eventsPath": "/events"
+                "eventsPath": "/events",
+                "eventsStorePath": "",
+                "maxEventsPerSender": 100
             }
         },
         "weixin": {
             "user_weixin": {
                 "enabled": false,
                 "token": "",
+                "tokenEnv": "",
                 "account_id": "",
                 "base_url": "https://ilinkai.weixin.qq.com",
                 "state_dir": "sessions/weixin"
@@ -34,7 +37,9 @@
                 "enabled": false,
                 "botToken": "",
                 "chatId": "",
-                "fileTransferPassword": "CHANGE_ME"
+                "fileTransferPassword": "CHANGE_ME",
+                "bindToken": "",
+                "bindTokenEnv": ""
             }
         }
     },

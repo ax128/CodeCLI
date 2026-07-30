@@ -9,10 +9,78 @@ from .logger import logger
 DEFAULT_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "sessions")
 
 
-def terminate_stored_pid(pid: int) -> None:
-    """Try to terminate a process by PID (e.g. from last run). No-op if process already gone."""
+# Tokens that identify a process as one of the CLIs CodeCLI manages. Used to avoid
+# terminating an unrelated process when a stored PID has been recycled by the OS.
+# Deliberately only tool-specific names: generic tokens like "bash" or "agent" match
+# almost any shell / ssh-agent / gpg-agent on the host and would make the guard useless.
+# Trade-off: a stored `/bash` session PID therefore cannot be verified and is left alone.
+DEFAULT_STORED_PID_TOKENS = ("codex", "claude", "opencode", "cursor")
+
+
+def _read_process_cmdline(pid: int) -> str | None:
+    """Read a process command line via ``/proc``.
+
+    Returns the command line, ``""`` when the process is gone, or ``None`` when the
+    command line cannot be determined at all (e.g. no ``/proc`` on this platform) --
+    the caller must distinguish "not a managed CLI" from "cannot verify".
+    """
+    if not os.path.isdir("/proc"):
+        return None
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            raw = f.read().replace(b"\x00", b" ").decode("utf-8", "replace")
+        return raw.strip()
+    except FileNotFoundError:
+        return ""
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def _pid_is_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except (PermissionError, OSError):
+        return True
+    return True
+
+
+def terminate_stored_pid(pid: int, expected_tokens: set[str] | None = None) -> None:
+    """Try to terminate a process by PID (e.g. from last run). No-op if process already gone.
+
+    The stored PID may have been recycled by the OS for an unrelated process. To avoid
+    killing the wrong process we only signal the PID when its current command line still
+    looks like a managed CLI (one of ``expected_tokens``).
+
+    Identity verification currently relies on ``/proc`` and is therefore Linux-only. On
+    platforms without ``/proc`` the identity cannot be established, and this fails closed
+    (does not signal) -- leaving a stale process behind is preferable to killing an
+    unrelated one that inherited the recycled PID.
+    """
     if not pid or pid <= 0:
         return
+    tokens = (
+        expected_tokens
+        if expected_tokens is not None
+        else set(DEFAULT_STORED_PID_TOKENS)
+    )
+    if tokens:
+        cmdline = _read_process_cmdline(pid)
+        if cmdline is None:
+            # 无法核实身份。只有进程确实还活着时才值得提醒运维，否则静默跳过。
+            if _pid_is_alive(pid):
+                logger.warning(
+                    "skip terminate pid=%s: cannot verify process identity on this "
+                    "platform (/proc unavailable); terminate it manually if stale",
+                    pid,
+                )
+            return
+        if not any(token.lower() in cmdline.lower() for token in tokens):
+            logger.debug(
+                "skip terminate pid=%s: cmdline does not match expected tokens", pid
+            )
+            return
     try:
         os.kill(pid, signal.SIGTERM)
         logger.info("terminated stored process pid=%s", pid)
@@ -72,7 +140,9 @@ class SessionStore:
 
     def save(self, info: SessionInfo):
         try:
-            atomic_write_json(self._path(info.id), info.to_dict(), ensure_ascii=False, indent=2)
+            atomic_write_json(
+                self._path(info.id), info.to_dict(), ensure_ascii=False, indent=2
+            )
             logger.debug("saved session %s_%d", self.boot_ts, info.id)
         except OSError as e:
             logger.warning("session store save failed (id=%s): %s", info.id, e)
