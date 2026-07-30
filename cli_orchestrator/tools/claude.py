@@ -188,7 +188,7 @@ class ClaudeAdapter(ToolAdapter):
             "--permission-mode",
             "acceptEdits",
             "--allowedTools",
-            "Bash,WebFetch",
+            "Read,Write,Edit,Glob,Grep",
         ]
 
     def clean_output(self, text: str) -> str:
