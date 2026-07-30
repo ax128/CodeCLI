@@ -34,7 +34,9 @@
                 "enabled": false,
                 "botToken": "",
                 "chatId": "",
-                "fileTransferPassword": "CHANGE_ME"
+                "fileTransferPassword": "CHANGE_ME",
+                "bindToken": "",
+                "bindTokenEnv": ""
             }
         }
     },

@@ -81,12 +81,13 @@ python main.py cli
 3. 选择一个 Telegram 配置名 `<name>`（例如 `agent`），并把 `default_channel.chat` 设为 `<name>`
 4. 设置 `channels.telegram.<name>.enabled=true`，并填写 `botToken`
 5. 若 `chatId` 为空，运行 `python main.py telegram` 后在 120 秒内向 Bot 发送任意消息即可自动发现并写回 `chatId`
+6. 可选：设置 `channels.telegram.<name>.bindToken`（或 `bindTokenEnv`）后，需改为发送 `/bind <token>` 完成绑定，防止发现期间被他人抢先绑定
 
 ### 通过微信远程控制
 
 ```bash
 python main.py weixin
-# 首次运行：终端直接显示二维码（需 pip install Pillow qrcode），用微信扫码登录，凭据自动保存
+# 首次运行：终端直接显示二维码（先装依赖：pip install -e .[weixin]，或 pip install Pillow qrcode），用微信扫码登录，凭据自动保存
 # 后续运行：直接连接，无需重复扫码
 ```
 
@@ -226,9 +227,21 @@ cli_orchestrator/
 ```bash
 python -m compileall cli_orchestrator      # 编译检查
 python -m pip check                        # 依赖检查
+python -m mypy cli_orchestrator            # 静态类型检查
+python -m pytest                           # 测试套件
 ```
 
-当前公开版本以运行时包和操作文档为主，开发期间使用的内部测试与演示脚本不包含在这个仓库快照里。
+发布前使用的完整门禁为：
+
+```bash
+python -m compileall -q cli_orchestrator
+python -m mypy cli_orchestrator
+python -m pytest --cov=cli_orchestrator --cov-report=term
+pip-audit -r requirements.lock
+python -m build
+```
+
+`tests/` 下的测试套件记录了预期的行为契约（命令、通道、进程包装、安全边界）。
 
 ## 安全提示
 

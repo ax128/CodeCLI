@@ -31,6 +31,13 @@ RESTORE_TTL_SECONDS = 1 * 60 * 60
 # States that trigger notification
 _NOTIFY_STATES = {"need_confirmation", "completed", "error", "stopped", "idle"}
 
+# 单个进程允许托管的最大会话数，防止无限制创建拖垮宿主。
+MAX_SESSIONS = 20
+# 统一事件队列容量：满时丢弃最旧事件而不是阻塞生产者（避免 watcher/notify 线程卡死）。
+MAX_EVENT_QUEUE_SIZE = 1000
+# 事件丢弃日志节流间隔（秒），避免高频丢弃刷爆日志。
+EVENT_QUEUE_DROP_LOG_INTERVAL = 5.0
+
 # Fallback adapter for unknown tools (pure pyte, no chrome filtering)
 _FALLBACK_ADAPTER = ToolAdapter(name="generic", command="", tui=False)
 
@@ -50,11 +57,17 @@ class SessionManager(
         self._on_state_change = None
         self._on_watch_output = None
         self._on_turn_complete = None
-        self._watchers: dict[int, set[str]] = {}  # sid -> set of watch subscriber channel keys
+        self._watchers: dict[
+            int, set[str]
+        ] = {}  # sid -> set of watch subscriber channel keys
         # 统一事件队列：state_change 和 turn_complete 使用同一个 queue + worker，
         # 保证同一 session 的状态通知先于回复投递到达 Chat 层，
         # 避免两个独立 worker 线程的不确定执行顺序导致 pending_send 去重失效
-        self._event_queue: queue.Queue[tuple[str, tuple] | None] = queue.Queue()
+        self._event_queue: queue.Queue[tuple[str, tuple] | None] = queue.Queue(
+            maxsize=MAX_EVENT_QUEUE_SIZE
+        )
+        self._event_queue_dropped = 0
+        self._event_queue_last_drop_log = 0.0
         self._event_worker_thread = threading.Thread(
             target=self._event_worker,
             name="event-worker",
@@ -62,7 +75,7 @@ class SessionManager(
         )
         self._event_worker_thread.start()
         # 兼容旧接口：保留独立引用供 _notify / _enqueue_turn_complete 使用
-        self._notify_queue = self._event_queue      # type alias
+        self._notify_queue = self._event_queue  # type alias
         self._turn_complete_queue = self._event_queue  # type alias
         self._notify_states = _NOTIFY_STATES
         self._restore_ttl_seconds = RESTORE_TTL_SECONDS
@@ -93,7 +106,15 @@ class SessionManager(
     @staticmethod
     def _ensure_transport(proc) -> None:
         """Ensure process satisfies SessionTransport so manager can rely on explicit contract."""
-        for method in ("start", "stop", "is_running", "interrupt", "get_screen", "send", "sendline"):
+        for method in (
+            "start",
+            "stop",
+            "is_running",
+            "interrupt",
+            "get_screen",
+            "send",
+            "sendline",
+        ):
             if not callable(getattr(proc, method, None)):
                 raise TypeError(f"process missing required method: {method}")
         for method in ("get_session_id", "set_session_id"):
@@ -104,7 +125,9 @@ class SessionManager(
     def _current_output(session: dict) -> str:
         return session["prev_cleaned"] if session["tui"] else session["buffer"]
 
-    def _snapshot_send_state(self, session: dict, info: SessionInfo) -> dict[str, object]:
+    def _snapshot_send_state(
+        self, session: dict, info: SessionInfo
+    ) -> dict[str, object]:
         return {
             "last_user_input": info.last_user_input,
             "status": info.status,
@@ -127,11 +150,15 @@ class SessionManager(
         session["prev_state"] = "running"
         session["last_send_time"] = time.time()
 
-    def _restore_send_state(self, session: dict, info: SessionInfo, snapshot: dict[str, object]) -> None:
+    def _restore_send_state(
+        self, session: dict, info: SessionInfo, snapshot: dict[str, object]
+    ) -> None:
         last_user_input = snapshot["last_user_input"]
         status = snapshot["status"]
         last_active_at = snapshot["last_active_at"]
-        info.last_user_input = last_user_input if isinstance(last_user_input, str) else ""
+        info.last_user_input = (
+            last_user_input if isinstance(last_user_input, str) else ""
+        )
         info.status = status if isinstance(status, (State, str)) else State.UNKNOWN
         info.last_active_at = last_active_at if isinstance(last_active_at, str) else ""
         session["last_output_time"] = snapshot["last_output_time"]
@@ -148,7 +175,9 @@ class SessionManager(
             try:
                 task.cancel()
             except Exception as e:
-                logger.warning("session %d watcher cancel failed during rollback: %s", sid, e)
+                logger.warning(
+                    "session %d watcher cancel failed during rollback: %s", sid, e
+                )
         try:
             proc.stop()
         except Exception as e:
@@ -157,16 +186,22 @@ class SessionManager(
 
     def start_cli(self, command: str, cwd: str, tool: str | None = None) -> int:
         with self._lock:
-            sid = self._next_id
-            self._next_id += 1
             # 惰性清理：移除已停止且不再运行的 session，防止无限增长
             stopped_sids = [
-                k for k, v in self._sessions.items()
+                k
+                for k, v in self._sessions.items()
                 if v["info"].status in (State.STOPPED, "stopped")
                 and not v["process"].is_running()
             ]
             for k in stopped_sids:
                 del self._sessions[k]
+            if len(self._sessions) >= MAX_SESSIONS:
+                raise RuntimeError(
+                    f"Too many sessions ({len(self._sessions)} >= {MAX_SESSIONS}); "
+                    "stop or kill some before starting more."
+                )
+            sid = self._next_id
+            self._next_id += 1
 
         if not tool:
             argv = self._command_argv(command)
@@ -181,7 +216,11 @@ class SessionManager(
             command = build_command(tool_name)
 
         tool_adapter = get_tool_adapter(tool) if tool else None
-        proc = tool_adapter.create_process(command, cwd) if tool_adapter else CLIProcess(command, cwd)
+        proc = (
+            tool_adapter.create_process(command, cwd)
+            if tool_adapter
+            else CLIProcess(command, cwd)
+        )
         self._ensure_transport(proc)
         try:
             proc.start()
@@ -193,15 +232,21 @@ class SessionManager(
         date_str = datetime.now().strftime("%Y%m%d_%H%M")
         argv = self._command_argv(command)
         cli_name = tool or (argv[0] if argv else "session")
-        log_path = os.path.join(LOG_DIR, f"codecli_{cli_name}_session{sid}_{date_str}.log")
+        log_path = os.path.join(
+            LOG_DIR, f"codecli_{cli_name}_session{sid}_{date_str}.log"
+        )
 
         get_pid = getattr(proc, "get_pid", None)
         pid = get_pid() if callable(get_pid) else None
         info = SessionInfo(
-            id=sid, command=command, cwd=cwd,
+            id=sid,
+            command=command,
+            cwd=cwd,
             tool=tool,
-            status=State.STARTING, created_at=now,
-            last_active_at=now, log_path=log_path,
+            status=State.STARTING,
+            created_at=now,
+            last_active_at=now,
+            log_path=log_path,
             process_id=pid,
         )
 
@@ -218,7 +263,7 @@ class SessionManager(
                     "tool": tool,
                     "tool_adapter": tool_adapter,
                     "tui": tool_adapter.tui if tool_adapter else False,
-                    "last_notify_text": "",   # for delta notifications
+                    "last_notify_text": "",  # for delta notifications
                     "output_length_at_send": 0,  # length of buffer/prev_cleaned at last send, for correct delta after trim
                     "prev_state": "starting",  # 用于第二次及以后完成时能触发 running->completed 通知
                     "last_send_time": 0.0,  # 用户发送后 3 秒才开启 TUI 轮询；收到 completed 后清零，不再查询
@@ -260,7 +305,9 @@ class SessionManager(
         return self.start_cli(build_command("cursor", extra_args), cwd, tool="cursor")
 
     def start_opencode(self, cwd: str, extra_args: list[str] | None = None) -> int:
-        return self.start_cli(build_command("opencode", extra_args), cwd, tool="opencode")
+        return self.start_cli(
+            build_command("opencode", extra_args), cwd, tool="opencode"
+        )
 
     def start_codex(self, cwd: str, extra_args: list[str] | None = None) -> int:
         return self.start_cli(build_command("codex", extra_args), cwd, tool="codex")
@@ -274,7 +321,9 @@ class SessionManager(
             adapter = self._get_adapter(s)
             if not proc.is_running():
                 info.status = State.STOPPED
-                raise RuntimeError(f"Session {session_id} process is not running (stopped)")
+                raise RuntimeError(
+                    f"Session {session_id} process is not running (stopped)"
+                )
             state_text = s["prev_cleaned"] if s["tui"] else s["buffer"]
             previous_state = self._snapshot_send_state(s, info)
             # 在调用 send_message 之前设置基线，消除 send_message 与 _watch 之间的竞态窗口：
@@ -306,7 +355,9 @@ class SessionManager(
             info = s["info"]
             if not proc.is_running():
                 info.status = State.STOPPED
-                raise RuntimeError(f"Session {session_id} process is not running (stopped)")
+                raise RuntimeError(
+                    f"Session {session_id} process is not running (stopped)"
+                )
         proc.send(key)
         with self._lock:
             info.last_active_at = datetime.now().isoformat(timespec="seconds")
@@ -405,7 +456,9 @@ class SessionManager(
         with self._lock:
             total_sessions = len(self._sessions)
             running_sessions = sum(
-                1 for session in self._sessions.values() if session["process"].is_running()
+                1
+                for session in self._sessions.values()
+                if session["process"].is_running()
             )
         return {
             "total_sessions": total_sessions,
@@ -427,9 +480,17 @@ class SessionManager(
             proc = s["process"]
             info = s["info"]
             tool = s.get("tool")
-            can_preserve = preserve_state and info.status not in (State.STOPPED, "stopped")
-            restore_info = SessionInfo.from_dict(info.to_dict()) if can_preserve else None
+            can_preserve = preserve_state and info.status not in (
+                State.STOPPED,
+                "stopped",
+            )
+            restore_info = (
+                SessionInfo.from_dict(info.to_dict()) if can_preserve else None
+            )
         if restore_info is not None:
+            # 恢复用副本不应保留旧进程 PID：恢复时会另起新进程，旧 PID 已被系统复用时
+            # 持久化它没有任何意义，且可能与 terminate_stored_pid 这类按 PID 清理的逻辑形成歧义。
+            restore_info.process_id = None
             get_session_id = getattr(proc, "get_session_id", None)
             if callable(get_session_id):
                 external_session_id = get_session_id()

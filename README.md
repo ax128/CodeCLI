@@ -81,12 +81,13 @@ Review this project and list potential issues
 3. Pick a Telegram config name `<name>` (e.g. `agent`) and set `default_channel.chat` to `<name>`
 4. Set `channels.telegram.<name>.enabled=true` and configure `botToken`
 5. If `chatId` is empty, run `python main.py telegram` and send any message to the bot within 120s — CodeCLI discovers and saves the chat ID
+6. Optional: set `channels.telegram.<name>.bindToken` (or `bindTokenEnv`) to require sending `/bind <token>` instead, so a third party can't bind the bot first during discovery
 
 ### Remote via WeChat
 
 ```bash
 python main.py weixin
-# First run: QR code is drawn in the terminal (install dependencies: pip install Pillow qrcode), then scan with WeChat; credentials saved automatically
+# First run: QR code is drawn in the terminal (install deps first: pip install -e .[weixin], or pip install Pillow qrcode), then scan with WeChat; credentials saved automatically
 # Subsequent runs: connects directly
 ```
 
@@ -226,9 +227,21 @@ All channels register capabilities with `ChannelRegistry` and then enter the sha
 ```bash
 python -m compileall cli_orchestrator      # Compile check
 python -m pip check                        # Dependency check
+python -m mypy cli_orchestrator            # Static type check
+python -m pytest                           # Test suite
 ```
 
-The current public release focuses on the runtime package and operator docs. Internal tests and demo scripts used during development are not included in this repository snapshot.
+The full verification gate (used before a release) is:
+
+```bash
+python -m compileall -q cli_orchestrator
+python -m mypy cli_orchestrator
+python -m pytest --cov=cli_orchestrator --cov-report=term
+pip-audit -r requirements.lock
+python -m build
+```
+
+The test suite under `tests/` documents the intended behavior contract (commands, channels, process wrappers, security boundaries).
 
 ## Security Notes
 

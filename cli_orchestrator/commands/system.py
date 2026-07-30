@@ -8,10 +8,14 @@ from ..logger import logger
 from ..protocol import AgentErrorCategory, AgentErrorCode
 
 
-def handle_system_command(chat, cmd: str, parts: list[str], channel_key: str, reply_fn, is_tg: bool) -> bool:
+def handle_system_command(
+    chat, cmd: str, parts: list[str], channel_key: str, reply_fn, is_tg: bool
+) -> bool:
     if cmd == "/ping":
         summary = chat.mgr.get_runtime_summary()
-        reply_fn(f"Online. {summary['total_sessions']} sessions, {summary['running_sessions']} running.")
+        reply_fn(
+            f"Online. {summary['total_sessions']} sessions, {summary['running_sessions']} running."
+        )
         return True
 
     if cmd == "/info":
@@ -46,7 +50,8 @@ def handle_system_command(chat, cmd: str, parts: list[str], channel_key: str, re
         chat._session_ownership.clear()
         reply_fn("All sessions stopped. Shutting down.")
         logger.info("shutdown requested")
-        os._exit(0)
+        # 用 SystemExit 而非 os._exit：让 finally/atexit 正常清理，也便于上层（含测试）捕获。
+        sys.exit(0)
 
     if cmd == "/reboot":
         if chat._is_tool_channel(channel_key):
@@ -58,19 +63,22 @@ def handle_system_command(chat, cmd: str, parts: list[str], channel_key: str, re
                 category=AgentErrorCategory.RUNTIME,
             )
             return True
+        reply_fn("Stopping all sessions...")
         try:
             subprocess.Popen([sys.executable] + sys.argv, cwd=os.getcwd())
         except OSError as e:
             logger.error("reboot spawn failed: %s", e)
-            chat._raise_or_reply_exception(channel_key, reply_fn, e, message=f"Reboot failed: {e}")
+            chat._raise_or_reply_exception(
+                channel_key, reply_fn, e, message=f"Reboot failed: {e}"
+            )
             return True
-        reply_fn("Stopping all sessions...")
         chat.mgr.stop_all()
         chat._active.clear()
         chat._session_ownership.clear()
         reply_fn("Rebooting...")
         logger.info("reboot requested")
-        os._exit(0)
+        # 用 SystemExit 而非 os._exit：让 finally/atexit 正常清理，也便于上层（含测试）捕获。
+        sys.exit(0)
 
     if cmd == "/help":
         topic = parts[1].lower() if len(parts) > 1 else ""

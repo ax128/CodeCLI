@@ -70,7 +70,14 @@ class ClaudeAdapter(ToolAdapter):
                 supports_usage=True,
                 supports_json_mode=True,
             ),
-            args=["--permission-mode", "bypassPermissions"],
+            # 与模块 docstring 一致：autonomous 运行用 acceptEdits + allowedTools 预授权安全子集，
+            # 而不是 bypassPermissions（后者会跳过所有权限检查，远程场景风险更高）。
+            args=[
+                "--permission-mode",
+                "acceptEdits",
+                "--allowedTools",
+                "Read,Write,Edit,Glob,Grep",
+            ],
             tui=False,
             clear_keys=[],
             submit_delay=0.15,
@@ -79,13 +86,13 @@ class ClaudeAdapter(ToolAdapter):
             patterns={
                 "need_confirmation": [
                     r"Do you want to proceed",
-                    r"Allow\s+\w+",                    # permission prompt
+                    r"Allow\s+\w+",  # permission prompt
                     r"approve this",
                     r"\(y/n\)",
                     r"\[Y/n\]",
                     r"\[yes/no\]",
                     r"Do you want to",
-                    r"permission",                     # permission mode prompts
+                    r"permission",  # permission mode prompts
                 ],
                 "completed": [
                     r"Task completed",
@@ -129,20 +136,24 @@ class ClaudeAdapter(ToolAdapter):
             },
             chrome_patterns=[
                 # Claude Code TUI chrome
-                re.compile(r"^\s*\?\s+for shortcuts"),                                    # "? for shortcuts"
-                re.compile(r"^\s*\d+\s+tokens\s*$"),                                     # "0 tokens"
-                re.compile(r"^\s*(?:current|latest):\s+\d+\.\d+"),                       # version info
+                re.compile(r"^\s*\?\s+for shortcuts"),  # "? for shortcuts"
+                re.compile(r"^\s*\d+\s+tokens\s*$"),  # "0 tokens"
+                re.compile(r"^\s*(?:current|latest):\s+\d+\.\d+"),  # version info
                 re.compile(r"^\s*No recent activity\s*$"),
                 re.compile(r"^\s*Recent activity\s*$"),
-                re.compile(r"^\s*(?:Opus|Sonnet|Haiku)\s+\d"),                           # model info
-                re.compile(r"^\s*medium\s+/effort\s*$"),                                 # effort level
-                re.compile(r"^\s*\w+@\w+.*Organization\s*$"),                            # org info
-                re.compile(r"^\s*ctrl\+\w\s+to\s+edit\s+in\s+", re.IGNORECASE),         # editor hint
-                re.compile(r"^\s*/[\w/.\-]+\s*$"),                                       # bare path line
+                re.compile(r"^\s*(?:Opus|Sonnet|Haiku)\s+\d"),  # model info
+                re.compile(r"^\s*medium\s+/effort\s*$"),  # effort level
+                re.compile(r"^\s*\w+@\w+.*Organization\s*$"),  # org info
+                re.compile(
+                    r"^\s*ctrl\+\w\s+to\s+edit\s+in\s+", re.IGNORECASE
+                ),  # editor hint
+                re.compile(r"^\s*/[\w/.\-]+\s*$"),  # bare path line
                 # Generic TUI chrome
-                re.compile(r"^\s*(?:tab|ctrl\+\w|esc|enter|shift\+)\s", re.IGNORECASE),  # keybind hints
-                re.compile(r"^\s*●?\s*Tip\s", re.IGNORECASE),                            # tip lines
-                re.compile(r"^\s*\d+\.\d+\.\d+\s*$"),                                    # bare version
+                re.compile(
+                    r"^\s*(?:tab|ctrl\+\w|esc|enter|shift\+)\s", re.IGNORECASE
+                ),  # keybind hints
+                re.compile(r"^\s*●?\s*Tip\s", re.IGNORECASE),  # tip lines
+                re.compile(r"^\s*\d+\.\d+\.\d+\s*$"),  # bare version
             ],
         )
 
@@ -167,12 +178,17 @@ class ClaudeAdapter(ToolAdapter):
         Detect done:   event["type"] == "result"
         """
         return [
-            "claude", "-p", prompt,
-            "--output-format", "stream-json",
+            "claude",
+            "-p",
+            prompt,
+            "--output-format",
+            "stream-json",
             "--verbose",
             "--include-partial-messages",
-            "--permission-mode", "acceptEdits",
-            "--allowedTools", "Bash,WebFetch",
+            "--permission-mode",
+            "acceptEdits",
+            "--allowedTools",
+            "Bash,WebFetch",
         ]
 
     def clean_output(self, text: str) -> str:
@@ -188,7 +204,7 @@ class ClaudeAdapter(ToolAdapter):
             if any(pat.search(stripped) for pat in self.chrome_patterns):
                 continue
             # Skip lines that are mostly non-alphanumeric (decorative)
-            alnum = sum(1 for c in stripped if c.isalnum() or c in ' .,;:!?\'"-()[]{}')
+            alnum = sum(1 for c in stripped if c.isalnum() or c in " .,;:!?'\"-()[]{}")
             if len(stripped) > 3 and alnum / len(stripped) < 0.3:
                 continue
             lines.append(stripped)

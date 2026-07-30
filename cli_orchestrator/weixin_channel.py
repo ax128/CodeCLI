@@ -3,6 +3,7 @@
 Uses the ilinkai.weixin.qq.com HTTP JSON API (openclaw-weixin protocol).
 Text-only: no CDN media, no image/file/voice support.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -30,10 +31,13 @@ MAX_CONSECUTIVE_FAILURES = 3
 BACKOFF_DELAY_S = 30
 RETRY_DELAY_S = 2
 SESSION_EXPIRED_ERRCODE = -14
+# session 过期后用较短退避，便于重新登录后快速恢复，而不是长时间停轮询。
+SESSION_EXPIRED_BACKOFF_S = 30
 MAX_MSG_LEN = 4000
 
 
 # ── Types ────────────────────────────────────────────
+
 
 class MessageType:
     USER = 1
@@ -127,6 +131,7 @@ def extract_text(msg: WeixinMessage) -> str:
 
 # ── Sync buffer persistence ─────────────────────────
 
+
 def _sync_buf_path(state_dir: str, account_id: str) -> Path:
     return Path(state_dir) / f"{account_id}.buf"
 
@@ -148,6 +153,7 @@ def save_sync_buf(state_dir: str, account_id: str, buf: str) -> None:
 
 
 # ── API Client ───────────────────────────────────────
+
 
 def _random_wechat_uin() -> str:
     uint32 = struct.unpack(">I", os.urandom(4))[0]
@@ -228,10 +234,13 @@ class WeixinApiClient:
         ) as resp:
             if resp.status != 200:
                 raw = await resp.text()
-                logger.error("[Weixin] sendMessage failed: %d %s", resp.status, raw[:200])
+                logger.error(
+                    "[Weixin] sendMessage failed: %d %s", resp.status, raw[:200]
+                )
 
 
 # ── Monitor ──────────────────────────────────────────
+
 
 class WeixinMonitor:
     """Long-polling monitor for WeChat messages."""
@@ -298,16 +307,25 @@ class WeixinMonitor:
                     resp.errcode is not None and resp.errcode != 0
                 )
                 if is_error:
-                    is_expired = resp.errcode == SESSION_EXPIRED_ERRCODE or resp.ret == SESSION_EXPIRED_ERRCODE
+                    is_expired = (
+                        resp.errcode == SESSION_EXPIRED_ERRCODE
+                        or resp.ret == SESSION_EXPIRED_ERRCODE
+                    )
                     if is_expired:
-                        logger.error("[Weixin] session expired, pausing 5min")
+                        logger.error(
+                            "[Weixin] session expired, backing off %ds",
+                            SESSION_EXPIRED_BACKOFF_S,
+                        )
                         consecutive_failures = 0
-                        await asyncio.sleep(300)
+                        await asyncio.sleep(SESSION_EXPIRED_BACKOFF_S)
                         continue
                     consecutive_failures += 1
                     logger.error(
                         "[Weixin] getUpdates error: ret=%s errcode=%s (%d/%d)",
-                        resp.ret, resp.errcode, consecutive_failures, MAX_CONSECUTIVE_FAILURES,
+                        resp.ret,
+                        resp.errcode,
+                        consecutive_failures,
+                        MAX_CONSECUTIVE_FAILURES,
                     )
                     if consecutive_failures >= MAX_CONSECUTIVE_FAILURES:
                         consecutive_failures = 0
@@ -327,12 +345,16 @@ class WeixinMonitor:
                     text = extract_text(msg)
                     if not text:
                         continue
-                    logger.info("[Weixin] recv from=%s len=%d", msg.from_user_id, len(text))
+                    logger.info(
+                        "[Weixin] recv from=%s len=%d", msg.from_user_id, len(text)
+                    )
                     if self.on_message:
                         try:
                             self.on_message(msg.from_user_id, msg.context_token, text)
                         except Exception as e:
-                            logger.error("[Weixin] on_message error: %s", e, exc_info=True)
+                            logger.error(
+                                "[Weixin] on_message error: %s", e, exc_info=True
+                            )
 
                 if resp.get_updates_buf:
                     save_sync_buf(self.state_dir, self.account_id, resp.get_updates_buf)
@@ -344,7 +366,9 @@ class WeixinMonitor:
                 consecutive_failures += 1
                 logger.error(
                     "[Weixin] poll error (%d/%d): %s",
-                    consecutive_failures, MAX_CONSECUTIVE_FAILURES, e,
+                    consecutive_failures,
+                    MAX_CONSECUTIVE_FAILURES,
+                    e,
                 )
                 if consecutive_failures >= MAX_CONSECUTIVE_FAILURES:
                     consecutive_failures = 0

@@ -1,5 +1,6 @@
 """Telegram Bot — 直接复用 telegram_reminder.py 的轻量实现，仅 stdlib。"""
 
+import hmac
 import json
 import mimetypes
 import os
@@ -18,13 +19,19 @@ class TelegramBot:
 
     def _read_response(self, req: Request, read_timeout: int = 60) -> dict:
         try:
-            with urlopen(req, timeout=read_timeout, context=ssl.create_default_context()) as resp:
+            with urlopen(
+                req, timeout=read_timeout, context=ssl.create_default_context()
+            ) as resp:
                 out = json.loads(resp.read().decode("utf-8"))
         except HTTPError as e:
             if e.code == 409:
-                raise ValueError("409: 其它程序正在收该 Bot 更新，请关闭后再试。") from e
+                raise ValueError(
+                    "409: 其它程序正在收该 Bot 更新，请关闭后再试。"
+                ) from e
             try:
-                desc = json.loads(e.fp.read().decode("utf-8")).get("description", e.reason)
+                desc = json.loads(e.fp.read().decode("utf-8")).get(
+                    "description", e.reason
+                )
             except Exception:
                 desc = e.reason
             raise RuntimeError(desc) from e
@@ -40,20 +47,32 @@ class TelegramBot:
         url = f"https://api.telegram.org/bot{self.token}/{method}"
         if params:
             body = json.dumps(params).encode("utf-8")
-            req = Request(url, data=body, method="POST",
-                          headers={"Content-Type": "application/json"})
+            req = Request(
+                url,
+                data=body,
+                method="POST",
+                headers={"Content-Type": "application/json"},
+            )
         else:
             req = Request(url, method="GET")
         return self._read_response(req)
 
-    def _req_multipart(self, method: str, *, fields: dict[str, str], files: dict[str, tuple[str, bytes, str]]) -> dict:
+    def _req_multipart(
+        self,
+        method: str,
+        *,
+        fields: dict[str, str],
+        files: dict[str, tuple[str, bytes, str]],
+    ) -> dict:
         url = f"https://api.telegram.org/bot{self.token}/{method}"
         boundary = f"----CodeCLI{uuid.uuid4().hex}"
         body = bytearray()
 
         for name, value in fields.items():
             body.extend(f"--{boundary}\r\n".encode("utf-8"))
-            body.extend(f'Content-Disposition: form-data; name="{name}"\r\n\r\n'.encode("utf-8"))
+            body.extend(
+                f'Content-Disposition: form-data; name="{name}"\r\n\r\n'.encode("utf-8")
+            )
             body.extend(str(value).encode("utf-8"))
             body.extend(b"\r\n")
 
@@ -99,10 +118,18 @@ class TelegramBot:
                 last_error = e
                 err_str = str(e).lower()
                 # 客户端错误不重试
-                if any(kw in err_str for kw in ("bad request", "chat not found", "forbidden", "not found")):
+                if any(
+                    kw in err_str
+                    for kw in (
+                        "bad request",
+                        "chat not found",
+                        "forbidden",
+                        "not found",
+                    )
+                ):
                     raise
                 if attempt < max_retries:
-                    time.sleep(base_delay * (2 ** attempt))
+                    time.sleep(base_delay * (2**attempt))
         raise last_error  # type: ignore[misc]
 
     def send_document(self, file_path: str, caption: str | None = None) -> dict:
@@ -121,9 +148,20 @@ class TelegramBot:
             files={"document": (filename, content, content_type)},
         )
 
-    def discover_chat_id(self, timeout: int = 60) -> str:
-        """等待第一条消息，返回 chat_id。用于配置文件中 chatId 为空时自动获取。"""
-        print(f"[Telegram] chatId 未配置，请在 Telegram 中向 Bot 发送任意消息 (等待 {timeout}s)...")
+    def discover_chat_id(self, timeout: int = 60, bind_token: str | None = None) -> str:
+        """等待第一条消息，返回 chat_id。用于配置文件中 chatId 为空时自动获取。
+
+        若配置了 bind_token，则只接受文本为 ``/bind <token>`` 且 token 匹配的消息，
+        防止自动发现期间被他人抢先绑定；未配置 bind_token 时沿用“任意消息即可发现”。
+        """
+        if bind_token:
+            print(
+                f"[Telegram] chatId 未配置，请向 Bot 发送 /bind <token> (等待 {timeout}s)..."
+            )
+        else:
+            print(
+                f"[Telegram] chatId 未配置，请在 Telegram 中向 Bot 发送任意消息 (等待 {timeout}s)..."
+            )
         # 先清空旧消息
         updates = self.get_updates(timeout=0)
         next_offset = (updates[-1]["update_id"] + 1) if updates else None
@@ -140,13 +178,29 @@ class TelegramBot:
             for u in updates:
                 next_offset = u["update_id"] + 1
                 msg = u.get("message") or u.get("channel_post")
-                if msg and "chat" in msg:
-                    chat_id = str(msg["chat"]["id"])
-                    chat_title = msg["chat"].get("title") or msg["chat"].get("first_name") or chat_id
-                    print(f"[Telegram] 已获取 chatId: {chat_id} ({chat_title})")
-                    self.chat_id = chat_id
-                    return chat_id
+                if not (msg and "chat" in msg):
+                    continue
+                if bind_token and not self._bind_token_matches(msg, bind_token):
+                    continue
+                chat_id = str(msg["chat"]["id"])
+                chat_title = (
+                    msg["chat"].get("title") or msg["chat"].get("first_name") or chat_id
+                )
+                print(f"[Telegram] 已获取 chatId: {chat_id} ({chat_title})")
+                self.chat_id = chat_id
+                return chat_id
         raise RuntimeError(f"等待 {timeout}s 内未收到任何消息，无法自动获取 chatId")
+
+    @staticmethod
+    def _bind_token_matches(msg: dict, bind_token: str) -> bool:
+        """Return True when the message text is `/bind <token>` and the token matches."""
+        text = str(msg.get("text") or "").strip()
+        if not text.startswith("/bind"):
+            return False
+        provided = text[len("/bind") :].strip()
+        if not provided:
+            return False
+        return hmac.compare_digest(provided, bind_token)
 
     def set_commands(self):
         """注册 Bot 命令菜单，输入 / 时显示补全列表。"""
@@ -195,8 +249,10 @@ class TelegramBot:
             ("help", "帮助"),
         ]
         try:
-            self._req("setMyCommands",
-                       commands=[{"command": c, "description": d} for c, d in commands])
+            self._req(
+                "setMyCommands",
+                commands=[{"command": c, "description": d} for c, d in commands],
+            )
         except Exception as e:
             print(f"[Telegram] setMyCommands failed: {e}", file=sys.stderr)
 
@@ -208,7 +264,13 @@ class TelegramBot:
             last_id = updates[-1]["update_id"]
             self.get_updates(offset=last_id + 1, timeout=0)
 
-    def run_receive_loop(self, on_message, timeout_sec: int = 25, retry_delay: float = 1.0, max_retry_delay: float = 30.0):
+    def run_receive_loop(
+        self,
+        on_message,
+        timeout_sec: int = 25,
+        retry_delay: float = 1.0,
+        max_retry_delay: float = 30.0,
+    ):
         """长轮询收消息，每条调用 on_message(chat_id, text)。"""
         next_offset = None
         current_delay = retry_delay
@@ -216,9 +278,15 @@ class TelegramBot:
             try:
                 for u in self.get_updates(offset=next_offset, timeout=timeout_sec):
                     next_offset = u["update_id"] + 1
-                    msg = u.get("message") or u.get("edited_message") or u.get("channel_post")
+                    msg = (
+                        u.get("message")
+                        or u.get("edited_message")
+                        or u.get("channel_post")
+                    )
                     if msg and "chat" in msg:
-                        on_message(str(msg["chat"]["id"]), (msg.get("text") or "").strip())
+                        on_message(
+                            str(msg["chat"]["id"]), (msg.get("text") or "").strip()
+                        )
                 current_delay = retry_delay
             except ValueError as e:
                 print(e, file=sys.stderr)

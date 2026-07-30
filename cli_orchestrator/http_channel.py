@@ -7,6 +7,9 @@ from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
+from .io_utils import atomic_write_json
+from .logger import logger
+
 
 class HTTPChannel:
     def __init__(
@@ -21,6 +24,8 @@ class HTTPChannel:
         message_field: str = "text",
         message_path: str = "/message",
         events_path: str = "/events",
+        events_store_path: str | None = None,
+        max_events_per_sender: int = 100,
     ):
         self.name = name
         self.bind = bind
@@ -31,10 +36,56 @@ class HTTPChannel:
         self.message_field = message_field
         self.message_path = message_path
         self.events_path = events_path
+        self._events_store_path = events_store_path
+        self._max_events_per_sender = max(1, max_events_per_sender)
         self._lock = threading.RLock()
         self._server: ThreadingHTTPServer | None = None
         self._on_message: Callable[[str, str], None] | None = None
         self._events: dict[str, list[dict[str, str]]] = {}
+        self._dropped_events: dict[str, int] = {}
+        self._load_persisted_events()
+
+    # ---- 事件持久化：跨实例/重启保留未消费的事件 ----
+
+    def _load_persisted_events(self) -> None:
+        if not self._events_store_path:
+            return
+        try:
+            with open(self._events_store_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            return
+        if not isinstance(data, dict):
+            return
+        events = data.get("events")
+        dropped = data.get("dropped")
+        if isinstance(events, dict):
+            for sender, items in events.items():
+                if isinstance(sender, str) and isinstance(items, list):
+                    self._events[sender] = [e for e in items if isinstance(e, dict)]
+        if isinstance(dropped, dict):
+            for sender, count in dropped.items():
+                if isinstance(sender, str) and isinstance(count, int):
+                    self._dropped_events[sender] = count
+
+    def _persist_events(self) -> None:
+        if not self._events_store_path:
+            return
+        try:
+            atomic_write_json(
+                self._events_store_path,
+                {"events": self._events, "dropped": self._dropped_events},
+            )
+        except OSError as e:
+            logger.warning("http events persist failed: %s", e)
+
+    def discard_sender(self, sender: str) -> None:
+        """彻底移除某个 sender 的未消费事件与丢弃计数，并持久化。"""
+        normalized_sender = self._require_non_empty_string(sender, field_name="sender")
+        with self._lock:
+            self._events.pop(normalized_sender, None)
+            self._dropped_events.pop(normalized_sender, None)
+            self._persist_events()
 
     @property
     def listening_port(self) -> int:
@@ -61,14 +112,26 @@ class HTTPChannel:
                 "text": rendered,
             }
             with self._lock:
-                self._events.setdefault(normalized_sender, []).append(event)
+                queue = self._events.setdefault(normalized_sender, [])
+                queue.append(event)
+                # 超过每 sender 上限时丢弃最旧的事件，保留最新，并记录丢弃计数。
+                while len(queue) > self._max_events_per_sender:
+                    queue.pop(0)
+                    self._dropped_events[normalized_sender] = (
+                        self._dropped_events.get(normalized_sender, 0) + 1
+                    )
+                self._persist_events()
 
         return reply
 
     def drain_events(self, sender: str) -> list[dict[str, str]]:
         normalized_sender = self._require_non_empty_string(sender, field_name="sender")
         with self._lock:
-            return list(self._events.pop(normalized_sender, []))
+            events = list(self._events.pop(normalized_sender, []))
+            # 消费后同时清理该 sender 的丢弃计数，避免长期残留。
+            self._dropped_events.pop(normalized_sender, None)
+            self._persist_events()
+            return events
 
     def serve_forever(self, on_message: Callable[[str, str], None]) -> None:
         with self._lock:
@@ -120,18 +183,26 @@ class HTTPChannel:
             self._send_json(handler, 400, {"ok": False, "error": str(exc)})
             return
         if not isinstance(payload, dict):
-            self._send_json(handler, 400, {"ok": False, "error": "JSON body must be an object"})
+            self._send_json(
+                handler, 400, {"ok": False, "error": "JSON body must be an object"}
+            )
             return
 
         try:
-            sender = self._require_non_empty_string(payload.get(self.sender_field), field_name=self.sender_field)
-            text = self._require_non_empty_string(payload.get(self.message_field), field_name=self.message_field)
+            sender = self._require_non_empty_string(
+                payload.get(self.sender_field), field_name=self.sender_field
+            )
+            text = self._require_non_empty_string(
+                payload.get(self.message_field), field_name=self.message_field
+            )
         except ValueError as exc:
             self._send_json(handler, 400, {"ok": False, "error": str(exc)})
             return
 
         if self._on_message is None:
-            self._send_json(handler, 503, {"ok": False, "error": "channel is not ready"})
+            self._send_json(
+                handler, 503, {"ok": False, "error": "channel is not ready"}
+            )
             return
 
         try:
@@ -207,14 +278,18 @@ class HTTPChannel:
         try:
             decoded = body.decode("utf-8")
         except UnicodeDecodeError as exc:
-            raise ValueError("Invalid JSON body: request body must be valid UTF-8.") from exc
+            raise ValueError(
+                "Invalid JSON body: request body must be valid UTF-8."
+            ) from exc
         try:
             return json.loads(decoded)
         except json.JSONDecodeError as exc:
             raise ValueError(f"Invalid JSON body: {exc.msg}") from exc
 
     @staticmethod
-    def _send_json(handler: BaseHTTPRequestHandler, status_code: int, payload: dict[str, object]) -> None:
+    def _send_json(
+        handler: BaseHTTPRequestHandler, status_code: int, payload: dict[str, object]
+    ) -> None:
         body = json.dumps(payload).encode("utf-8")
         handler.send_response(status_code)
         handler.send_header("Content-Type", "application/json")

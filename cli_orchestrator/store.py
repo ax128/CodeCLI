@@ -9,9 +9,41 @@ from .logger import logger
 DEFAULT_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "sessions")
 
 
-def terminate_stored_pid(pid: int) -> None:
-    """Try to terminate a process by PID (e.g. from last run). No-op if process already gone."""
+# Tokens that identify a process as one of the CLIs CodeCLI manages. Used to
+# avoid terminating an unrelated process when a stored PID has been recycled by the OS.
+DEFAULT_STORED_PID_TOKENS = ("codex", "claude", "opencode", "cursor", "agent", "bash")
+
+
+def _read_process_cmdline(pid: int) -> str:
+    """Best-effort read of a process command line via /proc; empty string if unavailable."""
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            raw = f.read().replace(b"\x00", b" ").decode("utf-8", "replace")
+        return raw.strip()
+    except (OSError, UnicodeDecodeError):
+        return ""
+
+
+def terminate_stored_pid(pid: int, expected_tokens: set[str] | None = None) -> None:
+    """Try to terminate a process by PID (e.g. from last run). No-op if process already gone.
+
+    The stored PID may have been recycled by the OS for an unrelated process. To avoid
+    killing the wrong process, we only signal the PID when its current command line still
+    looks like a managed CLI (one of ``expected_tokens``). No-op if the process is gone or
+    its command line does not match.
+    """
     if not pid or pid <= 0:
+        return
+    tokens = (
+        expected_tokens
+        if expected_tokens is not None
+        else set(DEFAULT_STORED_PID_TOKENS)
+    )
+    cmdline = _read_process_cmdline(pid).lower()
+    if tokens and not any(token.lower() in cmdline for token in tokens):
+        logger.debug(
+            "skip terminate pid=%s: cmdline does not match expected tokens", pid
+        )
         return
     try:
         os.kill(pid, signal.SIGTERM)
@@ -72,7 +104,9 @@ class SessionStore:
 
     def save(self, info: SessionInfo):
         try:
-            atomic_write_json(self._path(info.id), info.to_dict(), ensure_ascii=False, indent=2)
+            atomic_write_json(
+                self._path(info.id), info.to_dict(), ensure_ascii=False, indent=2
+            )
             logger.debug("saved session %s_%d", self.boot_ts, info.id)
         except OSError as e:
             logger.warning("session store save failed (id=%s): %s", info.id, e)

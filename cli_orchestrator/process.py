@@ -1,6 +1,7 @@
 import json
 import os
 import queue
+import re
 import shlex
 import shutil
 import signal
@@ -16,36 +17,36 @@ from .logger import logger
 
 # Special key mappings → escape sequences
 KEYS = {
-    "enter":     "\r",
-    "tab":       "\t",
+    "enter": "\r",
+    "tab": "\t",
     "shift+tab": "\x1b[Z",
-    "escape":    "\x1b",
-    "esc":       "\x1b",
+    "escape": "\x1b",
+    "esc": "\x1b",
     "backspace": "\x7f",
-    "delete":    "\x1b[3~",
-    "up":        "\x1b[A",
-    "down":      "\x1b[B",
-    "right":     "\x1b[C",
-    "left":      "\x1b[D",
-    "home":      "\x1b[H",
-    "end":       "\x1b[F",
-    "pageup":    "\x1b[5~",
-    "pagedown":  "\x1b[6~",
-    "ctrl+c":    "\x03",
-    "ctrl+d":    "\x04",
-    "ctrl+z":    "\x1a",
-    "ctrl+l":    "\x0c",
-    "ctrl+a":    "\x01",
-    "ctrl+e":    "\x05",
-    "ctrl+u":    "\x15",
-    "ctrl+k":    "\x0b",
-    "ctrl+w":    "\x17",
-    "space":     " ",
-    "f1":        "\x1bOP",
-    "f2":        "\x1bOQ",
-    "f3":        "\x1bOR",
-    "f4":        "\x1bOS",
-    "f5":        "\x1b[15~",
+    "delete": "\x1b[3~",
+    "up": "\x1b[A",
+    "down": "\x1b[B",
+    "right": "\x1b[C",
+    "left": "\x1b[D",
+    "home": "\x1b[H",
+    "end": "\x1b[F",
+    "pageup": "\x1b[5~",
+    "pagedown": "\x1b[6~",
+    "ctrl+c": "\x03",
+    "ctrl+d": "\x04",
+    "ctrl+z": "\x1a",
+    "ctrl+l": "\x0c",
+    "ctrl+a": "\x01",
+    "ctrl+e": "\x05",
+    "ctrl+u": "\x15",
+    "ctrl+k": "\x0b",
+    "ctrl+w": "\x17",
+    "space": " ",
+    "f1": "\x1bOP",
+    "f2": "\x1bOQ",
+    "f3": "\x1bOR",
+    "f4": "\x1bOS",
+    "f5": "\x1b[15~",
 }
 
 ROWS, COLS = 40, 120
@@ -122,6 +123,30 @@ def _split_command_argv(command: str) -> list[str]:
         return command.split()
 
 
+# 在面向用户的工具调用摘要中脱敏常见密钥，避免把 token/API key 回显到消息渠道。
+_SECRET_ENV_RE = re.compile(
+    r"\b([A-Za-z_][A-Za-z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH)[A-Za-z0-9_]*)=(?:\"[^\"]*\"|\S+)"
+)
+_BEARER_RE = re.compile(r"(?i)\b(Bearer)\s+(?:\"[^\"]*\"|[^\s\"]+)")
+_SECRET_FLAG_RE = re.compile(
+    r"(?i)(--?[A-Za-z0-9_-]*(?:token|key|secret|password|passwd|credential|auth)[A-Za-z0-9_-]*\s+)(?:\"[^\"]*\"|\S+)"
+)
+
+
+def _redact_secret_text(text: str) -> str:
+    """Redact common secret patterns from a command/tool summary string."""
+    if not text:
+        return text
+    original = text
+    text = _SECRET_ENV_RE.sub(lambda m: f"{m.group(1)}=<redacted>", text)
+    text = _BEARER_RE.sub(lambda m: f"{m.group(1)} <redacted>", text)
+    text = _SECRET_FLAG_RE.sub(lambda m: f"{m.group(1)}<redacted>", text)
+    if text != original:
+        # 仅在确实发生脱敏时去掉包裹敏感参数的双引号，让摘要更干净，同时不污染正常命令的引号。
+        text = text.replace('"', "")
+    return text
+
+
 def _summarize_command_for_log(command: str) -> str:
     return _summarize_argv_for_log(_split_command_argv(command))
 
@@ -145,7 +170,9 @@ class CLIProcess:
         self.stream = pyte.Stream(self.screen)
 
     def start(self):
-        logger.info("spawn: %s (cwd=%s)", _summarize_command_for_log(self.command), self.cwd)
+        logger.info(
+            "spawn: %s (cwd=%s)", _summarize_command_for_log(self.command), self.cwd
+        )
         self.proc = pexpect.spawn(
             self.command,
             cwd=self.cwd,
@@ -223,7 +250,7 @@ class CLIProcess:
         # Send in chunks to avoid overwhelming the TUI input buffer
         chunk_size = 32
         for i in range(0, len(text), chunk_size):
-            chunk = text[i:i + chunk_size]
+            chunk = text[i : i + chunk_size]
             self.proc.send(chunk)
             if i + chunk_size < len(text):
                 time.sleep(0.03)
@@ -288,7 +315,9 @@ class CLIProcess:
                     self.proc.send(seq)
                 time.sleep(0.1)
         else:
-            logger.info("interrupt via SIGINT: %s", _summarize_command_for_log(self.command))
+            logger.info(
+                "interrupt via SIGINT: %s", _summarize_command_for_log(self.command)
+            )
             self.proc.kill(signal.SIGINT)
 
     def stop(self):
@@ -350,7 +379,9 @@ class _BaseJsonSessionProcess:
         argv = self._base_argv()
         executable = argv[0] if argv else self.command
         if not _command_exists(executable):
-            raise FileNotFoundError(f"{self._executable_label} executable not found: {executable}")
+            raise FileNotFoundError(
+                f"{self._executable_label} executable not found: {executable}"
+            )
         self._alive = True
 
     def _base_argv(self) -> list[str]:
@@ -415,10 +446,14 @@ class _BaseJsonSessionProcess:
             return
         queued_notice = ""
         with self._lock:
-            busy = self._prompt_running or (self._request_proc and self._request_proc.poll() is None)
+            busy = self._prompt_running or (
+                self._request_proc and self._request_proc.poll() is None
+            )
             if busy:
                 queued_count = self._push_pending_input(text)
-                queued_notice = f"(queued: {queued_count} pending, will send after current turn)\n"
+                queued_notice = (
+                    f"(queued: {queued_count} pending, will send after current turn)\n"
+                )
             else:
                 self._prompt_running = True
         if queued_notice:
@@ -427,7 +462,9 @@ class _BaseJsonSessionProcess:
         self._start_prompt_thread(text)
 
     def _start_prompt_thread(self, text: str) -> None:
-        thread = threading.Thread(target=self._run_prompt_and_drain, args=(text,), daemon=True)
+        thread = threading.Thread(
+            target=self._run_prompt_and_drain, args=(text,), daemon=True
+        )
         thread.start()
 
     def _run_prompt_and_drain(self, text: str) -> None:
@@ -443,7 +480,9 @@ class _BaseJsonSessionProcess:
                         proc = self._request_proc
                         self._request_proc = None
                     if proc and proc.poll() is None:
-                        self._terminate_request_proc(proc, reason=f"{self._executable_label} prompt failure")
+                        self._terminate_request_proc(
+                            proc, reason=f"{self._executable_label} prompt failure"
+                        )
                     self._emit(f"Error: {self._executable_label} run failed: {e}\n")
                 with self._lock:
                     next_input = self._pop_pending_input()
@@ -496,7 +535,9 @@ class _BaseJsonSessionProcess:
         return None
 
     @staticmethod
-    def _wait_request_proc(proc: subprocess.Popen[str], timeout: float | None = None) -> int | None:
+    def _wait_request_proc(
+        proc: subprocess.Popen[str], timeout: float | None = None
+    ) -> int | None:
         try:
             if timeout is None:
                 return proc.wait()
@@ -530,13 +571,17 @@ class _BaseJsonSessionProcess:
 
         with self._lock:
             if not self._alive:
-                self._terminate_request_proc(proc, reason=f"discard {self._executable_label} request")
+                self._terminate_request_proc(
+                    proc, reason=f"discard {self._executable_label} request"
+                )
                 return None
             self._request_proc = proc
         return proc
 
     @classmethod
-    def _terminate_request_proc(cls, proc: subprocess.Popen[str], *, reason: str) -> None:
+    def _terminate_request_proc(
+        cls, proc: subprocess.Popen[str], *, reason: str
+    ) -> None:
         if proc.poll() is not None:
             cls._wait_request_proc(proc, timeout=0)
             return
@@ -547,13 +592,18 @@ class _BaseJsonSessionProcess:
         except OSError as e:
             logger.warning("%s terminate failed: %s", reason, e)
             return
-        if cls._wait_request_proc(proc, timeout=cls._TERMINATE_WAIT_TIMEOUT) is not None:
+        if (
+            cls._wait_request_proc(proc, timeout=cls._TERMINATE_WAIT_TIMEOUT)
+            is not None
+        ):
             return
         kill = getattr(proc, "kill", None)
         if not callable(kill):
             logger.warning("%s did not exit after terminate and has no kill()", reason)
             return
-        logger.warning("%s did not exit after %.1fs; killing", reason, cls._TERMINATE_WAIT_TIMEOUT)
+        logger.warning(
+            "%s did not exit after %.1fs; killing", reason, cls._TERMINATE_WAIT_TIMEOUT
+        )
         try:
             kill()
         except OSError as e:
@@ -589,7 +639,9 @@ class _BaseJsonSessionProcess:
                 _summarize_command_for_log(self.command),
             )
             self._interrupted_procs.add(id(proc))
-            self._terminate_request_proc(proc, reason=f"interrupt {self._executable_label}")
+            self._terminate_request_proc(
+                proc, reason=f"interrupt {self._executable_label}"
+            )
             self._emit(f"Interrupted current {self._executable_label} run\n")
 
     def stop(self):
@@ -654,13 +706,17 @@ class _BaseJsonSessionProcess:
                 return f"Error: {message}\n"
         return "Error\n"
 
-    def _format_result_event(self, event: dict[str, object], *, streamed_text: str = "") -> str:
+    def _format_result_event(
+        self, event: dict[str, object], *, streamed_text: str = ""
+    ) -> str:
         if event.get("is_error"):
             return self._format_error_message(event.get("result"), event.get("subtype"))
         result_text = self._coerce_message(event.get("result"))
         lines = []
         if result_text and result_text not in streamed_text:
-            lines.append(result_text if result_text.endswith("\n") else result_text + "\n")
+            lines.append(
+                result_text if result_text.endswith("\n") else result_text + "\n"
+            )
         lines.append("Task completed\n")
         return "".join(lines)
 
@@ -696,7 +752,7 @@ class ClaudeSessionProcess(_BaseJsonSessionProcess):
                 "--permission-mode",
                 "acceptEdits",
                 "--allowedTools",
-                "Bash,WebFetch",
+                "Read,Write,Edit,Glob,Grep",
             ]
         )
         return argv
@@ -707,10 +763,21 @@ class ClaudeSessionProcess(_BaseJsonSessionProcess):
         i = 0
         while i < len(argv):
             token = argv[i]
-            if token in {"-p", "--print", "--verbose", "--include-partial-messages", "--continue"}:
+            if token in {
+                "-p",
+                "--print",
+                "--verbose",
+                "--include-partial-messages",
+                "--continue",
+            }:
                 i += 1
                 continue
-            if token in {"--permission-mode", "--allowedTools", "--output-format", "--resume"}:
+            if token in {
+                "--permission-mode",
+                "--allowedTools",
+                "--output-format",
+                "--resume",
+            }:
                 i += 2 if i + 1 < len(argv) else 1
                 continue
             cleaned.append(token)
@@ -731,7 +798,7 @@ class ClaudeSessionProcess(_BaseJsonSessionProcess):
         if tool_name == "Bash":
             command = payload.get("command")
             if isinstance(command, str) and command.strip():
-                return f"Running {command.strip()}\n"
+                return f"Running {_redact_secret_text(command.strip())}\n"
         if tool_name == "Glob":
             pattern = payload.get("pattern")
             if isinstance(pattern, str) and pattern.strip():
@@ -804,7 +871,9 @@ class ClaudeSessionProcess(_BaseJsonSessionProcess):
                 block = self._blocks.get(index)
                 if block is not None:
                     partial_json = self._coerce_message(delta.get("partial_json"))
-                    block["input_json"] = self._coerce_message(block.get("input_json")) + partial_json
+                    block["input_json"] = (
+                        self._coerce_message(block.get("input_json")) + partial_json
+                    )
             return ""
 
         if event_type == "content_block_stop":
@@ -845,7 +914,9 @@ class ClaudeSessionProcess(_BaseJsonSessionProcess):
     def _run_prompt(self, prompt: str):
         self._reset_turn()
         argv = self._build_run_argv(prompt)
-        logger.info("claude print: %s (cwd=%s)", _summarize_argv_for_log(argv), self.cwd)
+        logger.info(
+            "claude print: %s (cwd=%s)", _summarize_argv_for_log(argv), self.cwd
+        )
         proc = self._spawn_request_proc(
             argv,
             launch_error_prefix="failed to launch Claude print mode",
@@ -860,7 +931,9 @@ class ClaudeSessionProcess(_BaseJsonSessionProcess):
                 if text:
                     self._emit(text)
         finally:
-            self._finalize_request_proc(proc, exit_error_prefix="Claude print mode exited with status")
+            self._finalize_request_proc(
+                proc, exit_error_prefix="Claude print mode exited with status"
+            )
 
 
 class CursorSessionProcess(_BaseJsonSessionProcess):
@@ -918,7 +991,7 @@ class CursorSessionProcess(_BaseJsonSessionProcess):
         if not previous:
             return current
         if current.startswith(previous):
-            return current[len(previous):]
+            return current[len(previous) :]
         return current
 
     @classmethod
@@ -957,13 +1030,15 @@ class CursorSessionProcess(_BaseJsonSessionProcess):
                 return key, value
         return "", {}
 
-    def _summarize_tool_call(self, tool_name: str, subtype: str, args: dict[str, object]) -> str:
+    def _summarize_tool_call(
+        self, tool_name: str, subtype: str, args: dict[str, object]
+    ) -> str:
         path = self._path_from_args(args)
 
         if tool_name == "shellToolCall":
             command = args.get("command")
             if subtype == "started" and isinstance(command, str) and command.strip():
-                return f"Running {command.strip()}\n"
+                return f"Running {_redact_secret_text(command.strip())}\n"
             return ""
 
         if tool_name == "readToolCall":
@@ -997,7 +1072,13 @@ class CursorSessionProcess(_BaseJsonSessionProcess):
             return ""
 
         if tool_name == "lsToolCall":
-            return f"Listing directory: {path}\n" if subtype == "started" and path else "Listing directory\n" if subtype == "started" else ""
+            return (
+                f"Listing directory: {path}\n"
+                if subtype == "started" and path
+                else "Listing directory\n"
+                if subtype == "started"
+                else ""
+            )
 
         if tool_name in {"todoToolCall", "updateTodosToolCall"}:
             return "Updating plan...\n" if subtype == "started" else ""
@@ -1061,7 +1142,9 @@ class CursorSessionProcess(_BaseJsonSessionProcess):
         self._assistant_text = ""
         self._tool_calls.clear()
         argv = self._build_run_argv(prompt)
-        logger.info("cursor print: %s (cwd=%s)", _summarize_argv_for_log(argv), self.cwd)
+        logger.info(
+            "cursor print: %s (cwd=%s)", _summarize_argv_for_log(argv), self.cwd
+        )
         proc = self._spawn_request_proc(
             argv,
             launch_error_prefix="failed to launch Cursor print mode",
@@ -1078,7 +1161,9 @@ class CursorSessionProcess(_BaseJsonSessionProcess):
                 if text:
                     self._emit(text)
         finally:
-            self._finalize_request_proc(proc, exit_error_prefix="Cursor print mode exited with status")
+            self._finalize_request_proc(
+                proc, exit_error_prefix="Cursor print mode exited with status"
+            )
 
 
 class OpenCodeSessionProcess(_BaseJsonSessionProcess):
@@ -1143,7 +1228,9 @@ class OpenCodeSessionProcess(_BaseJsonSessionProcess):
     def _run_prompt(self, prompt: str):
         self._reset_turn()
         argv = self._build_run_argv(prompt)
-        logger.info("opencode run: %s (cwd=%s)", _summarize_argv_for_log(argv), self.cwd)
+        logger.info(
+            "opencode run: %s (cwd=%s)", _summarize_argv_for_log(argv), self.cwd
+        )
         proc = self._spawn_request_proc(
             argv,
             launch_error_prefix="failed to launch OpenCode run",
@@ -1159,7 +1246,9 @@ class OpenCodeSessionProcess(_BaseJsonSessionProcess):
                     self._emit(text)
         finally:
             # 中断/stop 属于预期控制流，不应被误报为 OpenCode 执行错误。
-            self._finalize_request_proc(proc, exit_error_prefix="OpenCode run exited with status")
+            self._finalize_request_proc(
+                proc, exit_error_prefix="OpenCode run exited with status"
+            )
 
 
 class CodexSessionProcess(_BaseJsonSessionProcess):
@@ -1194,7 +1283,13 @@ class CodexSessionProcess(_BaseJsonSessionProcess):
         i = 0
         while i < len(argv):
             token = argv[i]
-            if token in {"exec", "resume", "--json", "--full-auto", "--skip-git-repo-check"}:
+            if token in {
+                "exec",
+                "resume",
+                "--json",
+                "--full-auto",
+                "--skip-git-repo-check",
+            }:
                 i += 1
                 continue
             cleaned.append(token)
@@ -1228,20 +1323,30 @@ class CodexSessionProcess(_BaseJsonSessionProcess):
     def _get_item_state(self, item_id: str) -> dict[str, object]:
         return self._item_state.setdefault(item_id, {})
 
-    def _format_agent_message(self, event_type: str, item_id: str, item: dict[str, object]) -> str:
+    def _format_agent_message(
+        self, event_type: str, item_id: str, item: dict[str, object]
+    ) -> str:
         state = self._get_item_state(item_id)
         text = self._coerce_message(item.get("text"))
         previous = state.get("text")
         previous_text = previous if isinstance(previous, str) else ""
         delta = self._text_delta(previous_text, text)
         state["text"] = text
-        if event_type == "item.completed" and text and not text.endswith("\n") and delta and not delta.endswith("\n"):
+        if (
+            event_type == "item.completed"
+            and text
+            and not text.endswith("\n")
+            and delta
+            and not delta.endswith("\n")
+        ):
             delta += "\n"
         return delta
 
-    def _format_command_execution(self, event_type: str, item_id: str, item: dict[str, object]) -> str:
+    def _format_command_execution(
+        self, event_type: str, item_id: str, item: dict[str, object]
+    ) -> str:
         state = self._get_item_state(item_id)
-        command = self._coerce_message(item.get("command")).strip()
+        command = _redact_secret_text(self._coerce_message(item.get("command")).strip())
         if event_type in {"item.started", "item.updated"}:
             announced = state.get("command_announced")
             if command and announced != command:
@@ -1272,12 +1377,16 @@ class CodexSessionProcess(_BaseJsonSessionProcess):
             return "Applied file changes\n"
         return "\n".join(lines) + "\n"
 
-    def _format_mcp_tool_call(self, event_type: str, item_id: str, item: dict[str, object]) -> str:
+    def _format_mcp_tool_call(
+        self, event_type: str, item_id: str, item: dict[str, object]
+    ) -> str:
         state = self._get_item_state(item_id)
         server = self._coerce_message(item.get("server")).strip()
         tool = self._coerce_message(item.get("tool")).strip()
         label = ".".join(part for part in (server, tool) if part)
-        if event_type in {"item.started", "item.updated"} and not state.get("started_announced"):
+        if event_type in {"item.started", "item.updated"} and not state.get(
+            "started_announced"
+        ):
             state["started_announced"] = True
             return f"Using MCP tool {label}\n" if label else "Using MCP tool...\n"
         if event_type == "item.completed":
@@ -1286,27 +1395,43 @@ class CodexSessionProcess(_BaseJsonSessionProcess):
                 return f"MCP tool failed: {error}\n"
         return ""
 
-    def _format_web_search(self, event_type: str, item_id: str, item: dict[str, object]) -> str:
+    def _format_web_search(
+        self, event_type: str, item_id: str, item: dict[str, object]
+    ) -> str:
         state = self._get_item_state(item_id)
         query = self._coerce_message(item.get("query")).strip()
-        if event_type in {"item.started", "item.updated"} and not state.get("started_announced"):
+        if event_type in {"item.started", "item.updated"} and not state.get(
+            "started_announced"
+        ):
             state["started_announced"] = True
-            return f"Searching the web: {query}\n" if query else "Searching the web...\n"
+            return (
+                f"Searching the web: {query}\n" if query else "Searching the web...\n"
+            )
         if event_type == "item.completed" and query:
             return f"Searched the web: {query}\n"
         return ""
 
-    def _format_collab_tool_call(self, event_type: str, item_id: str, item: dict[str, object]) -> str:
+    def _format_collab_tool_call(
+        self, event_type: str, item_id: str, item: dict[str, object]
+    ) -> str:
         state = self._get_item_state(item_id)
         tool = self._coerce_message(item.get("tool")).strip()
-        if event_type in {"item.started", "item.updated"} and not state.get("started_announced"):
+        if event_type in {"item.started", "item.updated"} and not state.get(
+            "started_announced"
+        ):
             state["started_announced"] = True
-            return f"Calling collaborative agent {tool}\n" if tool else "Calling collaborative agent...\n"
+            return (
+                f"Calling collaborative agent {tool}\n"
+                if tool
+                else "Calling collaborative agent...\n"
+            )
         return ""
 
     def _format_todo_list(self, event_type: str, item_id: str) -> str:
         state = self._get_item_state(item_id)
-        if event_type in {"item.started", "item.updated"} and not state.get("started_announced"):
+        if event_type in {"item.started", "item.updated"} and not state.get(
+            "started_announced"
+        ):
             state["started_announced"] = True
             return "Updating plan...\n"
         return ""
@@ -1333,7 +1458,9 @@ class CodexSessionProcess(_BaseJsonSessionProcess):
         if item_type == "todo_list":
             return self._format_todo_list(event_type, item_id)
         if item_type == "error":
-            message = self._coerce_message(item.get("message") or item.get("error")).strip()
+            message = self._coerce_message(
+                item.get("message") or item.get("error")
+            ).strip()
             return f"Error: {message}\n" if message else "Error\n"
 
         if event_type in {"item.started", "item.updated"}:
@@ -1391,7 +1518,9 @@ class CodexSessionProcess(_BaseJsonSessionProcess):
                 if text:
                     self._emit(text)
         finally:
-            self._finalize_request_proc(proc, exit_error_prefix="Codex exec exited with status")
+            self._finalize_request_proc(
+                proc, exit_error_prefix="Codex exec exited with status"
+            )
 
     def get_session_id(self) -> str | None:
         return self._thread_id

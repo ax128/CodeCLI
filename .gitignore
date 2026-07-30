@@ -10,9 +10,9 @@ build/
 dist/
 *.egg-info/
 
-docs/
-tests/
 tests/image_gen_output/
+# 开发期演示脚本（依赖可选的 langchain 等包，mypy 已排除，不纳入版本库）
+tests/*_demo.py
 logs/
 AGENTS.md
 .agentmd

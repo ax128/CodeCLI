@@ -16,9 +16,13 @@ class ChatFileMixin:
         if not lines:
             return "(empty)"
         width = len(str(start + len(lines) - 1))
-        return "\n".join(f"{str(start + i).rjust(width)}│ {line}" for i, line in enumerate(lines))
+        return "\n".join(
+            f"{str(start + i).rjust(width)}│ {line}" for i, line in enumerate(lines)
+        )
 
-    def _handle_cat(self, parts: list[str], channel_key: str, reply_fn, is_tg: bool) -> None:
+    def _handle_cat(
+        self, parts: list[str], channel_key: str, reply_fn, is_tg: bool
+    ) -> None:
         if len(parts) < 2:
             self._command_error(
                 channel_key,
@@ -37,18 +41,29 @@ class ChatFileMixin:
                 try:
                     from_line = int(parts[i + 1])
                 except ValueError:
-                    self._command_error(channel_key, reply_fn, f"from 参数必须是数字: {parts[i + 1]}")
+                    self._command_error(
+                        channel_key, reply_fn, f"from 参数必须是数字: {parts[i + 1]}"
+                    )
                     return
                 i += 2
             elif token == "grep" and i + 1 < len(parts):
-                grep_pattern = " ".join(parts[i + 1:])
+                grep_pattern = " ".join(parts[i + 1 :])
                 break
             else:
                 i += 1
 
-        self._cat_file(file_arg, channel_key, reply_fn, is_tg, from_line=from_line, grep_pattern=grep_pattern)
+        self._cat_file(
+            file_arg,
+            channel_key,
+            reply_fn,
+            is_tg,
+            from_line=from_line,
+            grep_pattern=grep_pattern,
+        )
 
-    def _handle_cat_confirm(self, text: str, channel_key: str, reply_fn, is_tg: bool) -> bool:
+    def _handle_cat_confirm(
+        self, text: str, channel_key: str, reply_fn, is_tg: bool
+    ) -> bool:
         pending = self._pending_cat.get(channel_key)
         if not pending:
             return False
@@ -109,11 +124,21 @@ class ChatFileMixin:
         display_name = os.path.basename(file_path)
 
         if grep_pattern is not None:
-            self._reply_cat_grep(display_name, all_lines, grep_pattern, total, channel_key, reply_fn, is_tg)
+            self._reply_cat_grep(
+                display_name,
+                all_lines,
+                grep_pattern,
+                total,
+                channel_key,
+                reply_fn,
+                is_tg,
+            )
             return
 
         if from_line is not None:
-            self._reply_cat_from(display_name, all_lines, from_line, total, channel_key, reply_fn, is_tg)
+            self._reply_cat_from(
+                display_name, all_lines, from_line, total, channel_key, reply_fn, is_tg
+            )
             return
 
         if total <= self._CAT_LINE_LIMIT or force_all:
@@ -132,7 +157,9 @@ class ChatFileMixin:
             f"  n — 取消"
         )
 
-    def _resolve_cat_file_path(self, raw_path: str, channel_key: str, reply_fn) -> str | None:
+    def _resolve_cat_file_path(
+        self, raw_path: str, channel_key: str, reply_fn
+    ) -> str | None:
         try:
             file_path = self._resolve_file_path(raw_path)
         except ValueError as e:
@@ -154,20 +181,32 @@ class ChatFileMixin:
             self._command_error(channel_key, reply_fn, f"无法读取: {e}")
             return None
         if size > 2 * 1024 * 1024:
-            self._command_error(channel_key, reply_fn, f"文件过大 ({size:,} bytes)，上限 2MB")
+            self._command_error(
+                channel_key, reply_fn, f"文件过大 ({size:,} bytes)，上限 2MB"
+            )
             return None
         return file_path
 
-    def _read_cat_file_lines(self, file_path: str, channel_key: str, reply_fn) -> list[str] | None:
+    def _read_cat_file_lines(
+        self, file_path: str, channel_key: str, reply_fn
+    ) -> list[str] | None:
         try:
-            with open(file_path, "r", encoding="utf-8", errors="replace") as f:
-                return [line.rstrip("\n\r") for line in f.readlines()]
+            with open(file_path, "rb") as f:
+                raw = f.read()
         except PermissionError:
             self._command_error(channel_key, reply_fn, f"无权限读取: {file_path}")
             return None
         except OSError as e:
             self._command_error(channel_key, reply_fn, f"读取失败: {e}")
             return None
+        # 含 NUL 字节基本可判定为二进制文件，不适合按文本行展示。
+        if b"\x00" in raw:
+            self._command_error(
+                channel_key, reply_fn, f"拒绝查看二进制文件: {file_path}"
+            )
+            return None
+        text = raw.decode("utf-8", errors="replace")
+        return [line.rstrip("\n\r") for line in text.splitlines()]
 
     def _reply_cat_from(
         self,
@@ -184,7 +223,7 @@ class ChatFileMixin:
         if start > total:
             reply_fn(f"{display_name} 共 {total} 行，起始行 {start} 超出范围")
             return
-        subset = all_lines[start - 1:end]
+        subset = all_lines[start - 1 : end]
         header = f"📄 {display_name} — 行 {start}-{end} / {total}"
         body = self._format_lines_with_number(subset, start)
         if end < total:
@@ -212,12 +251,19 @@ class ChatFileMixin:
     @staticmethod
     def _grep_line_numbers(all_lines: list[str], grep_pattern: str) -> list[int]:
         pattern_lower = grep_pattern.lower()
-        return [idx for idx, line in enumerate(all_lines) if pattern_lower in line.lower()]
+        return [
+            idx for idx, line in enumerate(all_lines) if pattern_lower in line.lower()
+        ]
 
-    def _format_grep_segments(self, all_lines: list[str], matches: list[int], total: int) -> str:
+    def _format_grep_segments(
+        self, all_lines: list[str], matches: list[int], total: int
+    ) -> str:
         show_set: set[int] = set()
         for match_idx in matches:
-            for line_idx in range(max(0, match_idx - self._CAT_CONTEXT), min(total, match_idx + self._CAT_CONTEXT + 1)):
+            for line_idx in range(
+                max(0, match_idx - self._CAT_CONTEXT),
+                min(total, match_idx + self._CAT_CONTEXT + 1),
+            ):
                 show_set.add(line_idx)
         show_indices = sorted(show_set)
         segments: list[str] = []
@@ -231,10 +277,16 @@ class ChatFileMixin:
             prev_idx = idx
         return "\n".join(segments)
 
-    def _cat_reply(self, channel_key: str, header: str, body: str, reply_fn, is_tg: bool) -> None:
-        self._reply_preformatted(channel_key, reply_fn, body, header=header, limit=3200, is_tg=is_tg)
+    def _cat_reply(
+        self, channel_key: str, header: str, body: str, reply_fn, is_tg: bool
+    ) -> None:
+        self._reply_preformatted(
+            channel_key, reply_fn, body, header=header, limit=3200, is_tg=is_tg
+        )
 
-    def _get_file_transfer_channel_config(self, channel_key: str, is_tg: bool = False) -> dict | None:
+    def _get_file_transfer_channel_config(
+        self, channel_key: str, is_tg: bool = False
+    ) -> dict | None:
         if not self._channel_allows_file_transfer(channel_key, is_tg=is_tg):
             return None
         chat_name = self._channel_chat_name(channel_key, is_tg=is_tg)
@@ -271,7 +323,10 @@ class ChatFileMixin:
         allowed_roots = {
             os.path.realpath(os.path.normpath(base_dir)),
             os.path.realpath(os.path.normpath(self._work_dir)),
-            *(os.path.realpath(os.path.normpath(path)) for path in self._get_worked_paths()),
+            *(
+                os.path.realpath(os.path.normpath(path))
+                for path in self._get_worked_paths()
+            ),
         }
 
         def _is_within_root(root: str) -> bool:
@@ -287,9 +342,15 @@ class ChatFileMixin:
             )
         return real_path
 
-    def _handle_file_transfer(self, parts: list[str], channel_key: str, reply_fn, is_tg: bool) -> None:
-        if not self._channel_allows_file_transfer(channel_key, reply_fn=reply_fn, is_tg=is_tg):
-            self._command_error(channel_key, reply_fn, "/file is only available in Telegram.")
+    def _handle_file_transfer(
+        self, parts: list[str], channel_key: str, reply_fn, is_tg: bool
+    ) -> None:
+        if not self._channel_allows_file_transfer(
+            channel_key, reply_fn=reply_fn, is_tg=is_tg
+        ):
+            self._command_error(
+                channel_key, reply_fn, "/file is only available in Telegram."
+            )
             return
         if len(parts) not in (3, 4):
             self._command_error(
@@ -313,7 +374,9 @@ class ChatFileMixin:
         if len(parts) == 4:
             alias, subpath, password_arg = parts[1], parts[2], parts[3]
             if not hmac.compare_digest(password_arg, password):
-                self._command_error(channel_key, reply_fn, "Invalid file transfer password.")
+                self._command_error(
+                    channel_key, reply_fn, "Invalid file transfer password."
+                )
                 return
             try:
                 base_dir = self._resolve_worked_path_alias(alias)
@@ -335,7 +398,9 @@ class ChatFileMixin:
                 return
         else:
             if not hmac.compare_digest(parts[2], password):
-                self._command_error(channel_key, reply_fn, "Invalid file transfer password.")
+                self._command_error(
+                    channel_key, reply_fn, "Invalid file transfer password."
+                )
                 return
             try:
                 file_path = self._validate_markdown_file_path(parts[1], self._work_dir)
@@ -358,35 +423,67 @@ class ChatFileMixin:
             bot.send_document(file_path)
         except OSError as e:
             logger.error("telegram file read failed: %s", e)
-            self._raise_or_reply_exception(channel_key, reply_fn, e, message=f"Failed to read file: {e}")
+            self._raise_or_reply_exception(
+                channel_key, reply_fn, e, message=f"Failed to read file: {e}"
+            )
             return
         except Exception as e:
             logger.error("telegram file transfer failed: %s", e)
-            self._raise_or_reply_exception(channel_key, reply_fn, e, message=f"Failed to send file: {e}")
+            self._raise_or_reply_exception(
+                channel_key, reply_fn, e, message=f"Failed to send file: {e}"
+            )
             return
 
         reply_fn(f"Sent Markdown file: {file_path}")
 
+    def _split_cursor_cwd_flag(self, args: list[str]) -> tuple[list[str], str | None]:
+        """从参数中拆出 --cwd <path>，返回（剩余位置参数, 显式cwd或None）。"""
+        positional: list[str] = []
+        explicit_cwd: str | None = None
+        index = 0
+        while index < len(args):
+            token = args[index]
+            if token == "--cwd":
+                if index + 1 >= len(args):
+                    raise ValueError("Usage: --cwd <path>")
+                explicit_cwd = self._resolve_dir_path(args[index + 1])
+                index += 2
+                continue
+            positional.append(token)
+            index += 1
+        return positional, explicit_cwd
+
     def _parse_cursor_resume(self, args: list[str]) -> tuple[list[str], str]:
-        if not args:
-            return ["--continue"], self._work_dir
-        if len(args) == 1:
-            candidate = self._resolve_dir_path(args[0])
+        positional, explicit_cwd = self._split_cursor_cwd_flag(args)
+        if not positional:
+            return ["--continue"], explicit_cwd or self._work_dir
+        if len(positional) == 1:
+            candidate = self._resolve_dir_path(positional[0])
             if os.path.isdir(candidate):
-                return ["--continue"], candidate
-            return ["--resume", args[0]], self._work_dir
-        if len(args) == 2:
-            return ["--resume", args[0]], self._resolve_dir_path(args[1])
-        raise ValueError("Usage: /cursor-resume [chat-id] [cwd]")
+                return ["--continue"], explicit_cwd or candidate
+            return ["--resume", positional[0]], explicit_cwd or self._work_dir
+        if len(positional) == 2:
+            return ["--resume", positional[0]], explicit_cwd or self._resolve_dir_path(
+                positional[1]
+            )
+        raise ValueError(
+            "Usage: /cursor-resume [chat-id] [cwd]  |  /cursor-resume [chat-id] --cwd <path>"
+        )
 
     def _parse_cursor_worktree(self, args: list[str]) -> tuple[list[str], str]:
-        if not args:
-            return ["--worktree"], self._work_dir
-        if len(args) == 1:
-            candidate = self._resolve_dir_path(args[0])
+        positional, explicit_cwd = self._split_cursor_cwd_flag(args)
+        if not positional:
+            return ["--worktree"], explicit_cwd or self._work_dir
+        if len(positional) == 1:
+            candidate = self._resolve_dir_path(positional[0])
             if os.path.isdir(candidate):
-                return ["--worktree"], candidate
-            return ["--worktree", args[0]], self._work_dir
-        if len(args) == 2:
-            return ["--worktree", args[0]], self._resolve_dir_path(args[1])
-        raise ValueError("Usage: /cursor-worktree [name] [cwd]")
+                return ["--worktree"], explicit_cwd or candidate
+            return ["--worktree", positional[0]], explicit_cwd or self._work_dir
+        if len(positional) == 2:
+            return [
+                "--worktree",
+                positional[0],
+            ], explicit_cwd or self._resolve_dir_path(positional[1])
+        raise ValueError(
+            "Usage: /cursor-worktree [name] [cwd]  |  /cursor-worktree [name] --cwd <path>"
+        )
