@@ -54,8 +54,8 @@
 | 直接输入文本 | - | 发送到当前活跃会话 |
 | `/1 text` | - | 发送到会话 1 |
 | `/2 text` | - | 发送到会话 2 |
-| `/send [#id] [--output result|stream] <text>` | - | 显式发送文本，可只对当前一条消息放大输出粒度 |
-| `/send <id> -- <text>` | - | 显式发送到指定会话，并消除“数字开头文本”与 session id 的歧义 |
+| `/send [id|#id] [--output result|stream] <text>` | - | 显式发送文本，可只对当前一条消息放大输出粒度 |
+| `/send [id] -- <text>` | - | `--` 之后一律按正文处理，用于发送以数字开头、或本身含 `--` 的文本 |
 | `/mode [id] [result|stream]` | - | 查看或设置 session 默认 output mode |
 | `/y [id]` | `/a` | 发送 `y`，常用于确认 |
 | `/n [id]` | `/q` | 发送 `n`，常用于拒绝 |

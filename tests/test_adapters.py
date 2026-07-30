@@ -13,7 +13,7 @@ def test_build_command_adds_default_claude_launch_flags(monkeypatch):
         "--permission-mode",
         "acceptEdits",
         "--allowedTools",
-        "Read,Write,Edit,Glob,Grep",
+        "Read,Write,Edit,Glob,Grep,Bash,WebFetch",
     ]
 
 
@@ -40,7 +40,7 @@ def test_build_command_keeps_default_flags_when_cli_path_is_overridden(monkeypat
         "--permission-mode",
         "acceptEdits",
         "--allowedTools",
-        "Read,Write,Edit,Glob,Grep",
+        "Read,Write,Edit,Glob,Grep,Bash,WebFetch",
     ]
     assert shlex.split(codex_command) == ["/opt/bin/codex-custom", "--full-auto"]
 

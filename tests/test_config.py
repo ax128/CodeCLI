@@ -99,6 +99,8 @@ def test_load_http_channel_config_returns_normalized_values(tmp_path):
         "message_field": "body",
         "message_path": "/incoming",
         "events_path": "/outgoing",
+        "events_store_path": "",
+        "max_events_per_sender": 100,
     }
 
 

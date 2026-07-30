@@ -243,3 +243,37 @@ class TestHTTPChannelEventDrain:
 
         assert ch2.drain_events("user1") == []
         assert ch2.drain_events("user2") == []
+
+
+def test_handle_post_returns_200_when_command_raises_system_exit(tmp_path):
+    """`/exit`、`/reboot` 在 HTTP 请求线程里 raise SystemExit。
+
+    这个异常必须就地被吞掉：否则它会穿过 socketserver 的 `except Exception`
+    杀掉请求线程，客户端只看到连接被重置，而进程仍然活着。
+    """
+    channel = HTTPChannel(
+        name="ops",
+        bind="127.0.0.1",
+        port=0,
+        channel_id="ops",
+        auth_token="secret",
+    )
+
+    def _exiting(sender, text):
+        raise SystemExit(0)
+
+    channel._on_message = _exiting
+    body = json.dumps({"sender": "alice", "text": "/exit"}).encode("utf-8")
+    handler = _make_handler(
+        "/message",
+        headers={
+            "Authorization": "Bearer secret",
+            "Content-Length": str(len(body)),
+        },
+        body=body,
+    )
+
+    channel._handle_post(handler)
+
+    handler.send_response.assert_called_once_with(200)
+    assert json.loads(handler.wfile.getvalue().decode("utf-8"))["ok"] is True

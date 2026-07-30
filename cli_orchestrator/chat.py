@@ -13,14 +13,14 @@ automatic policy 当前会在高置信的测试、全局搜索和明显长任务
 Cursor 专用: /cursor-plan /cursor-ask /cursor-resume /cursor-worktree /cursor-ls /cursor-models /cursor-model
 通用启动:  /start <tool|command...> [--cwd path]
 快捷发送:  /1 text → session 1, /2 text → session 2, 直接打字 → 当前会话
-输出控制:  /send [id] [--output result|stream] <text>, /mode [id] [result|stream]
+输出控制:  /send [id|#id] [--output result|stream] <text>, /send [id] -- <text>, /mode [id] [result|stream]
 确认操作:  /y /a (yes), /n /q (no)
 常用按键:  /enter /esc /tab /up /down /space /key <name>
 状态查看:  /s /o /screen /l /all /logs
 监控推送:  /watch [id], /unwatch [id]
 会话归属:  /owner [id], /claim [id], /handoff [id]
 会话管理:  /use /i /r /stop [id] /stopall /kill [id|all]
-工作目录:  /cd /pwd /ls /paths /pathadd /pathdel /pathclear
+工作目录:  /cd /pwd /ls [--all] /paths /pathadd /pathdel /pathclear
 文件相关:  /cat <file> [from N] [grep pattern], /file <path> <password> (Telegram only)
 系统管理:  /info /ping /help /reboot /exit
 """
@@ -1505,6 +1505,19 @@ class Chat(
                 overflow,
             )
 
+    def request_shutdown(self) -> None:
+        """从任意线程请求进程退出：让各通道 runner 停止接收并正常收尾。
+
+        ``/exit``、``/reboot`` 可能在非主线程里被处理（HTTP 是每请求一个线程），
+        在那里 ``sys.exit()`` 只会杀掉当前线程、进程继续存活。所以先在这里主动
+        停掉服务端循环，runner 的 ``finally`` 收尾后 ``asyncio.run()`` 自然返回。
+        """
+        for name, channel in list(self._http_channels.items()):
+            try:
+                channel.shutdown()
+            except Exception as e:
+                logger.warning("http channel '%s' shutdown failed: %s", name, e)
+
     def _prune_ephemeral_channels(
         self,
         activity,
@@ -2099,12 +2112,21 @@ class Chat(
             message_field=http_cfg["message_field"],
             message_path=http_cfg["message_path"],
             events_path=http_cfg["events_path"],
+            events_store_path=http_cfg["events_store_path"] or None,
+            max_events_per_sender=http_cfg["max_events_per_sender"],
         )
         self._http_channels[channel_name] = channel
         registered_keys: set[str] = set()
         channel_activity: OrderedDict[str, float] = OrderedDict()
 
         def _evict_channel(evicted_key: str) -> None:
+            # 同时丢掉 HTTPChannel 侧按 sender 累积的事件与丢弃计数，
+            # 否则 sender 总数仍会无上限增长（只限住了每 sender 的事件数）。
+            sender = evicted_key.rsplit(":", 1)[-1]
+            try:
+                channel.discard_sender(sender)
+            except ValueError:
+                pass
             self._unregister_channel(evicted_key)
 
         def on_message(sender: str, text: str) -> None:

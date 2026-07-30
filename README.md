@@ -117,6 +117,10 @@ curl -sS "http://127.0.0.1:8787/events?sender=alice" \
 
 Responses: `POST /message` returns `{"ok": true, "accepted": true, "channel_key": "..."}` and `GET /events` returns `{"ok": true, "events": [{"text": "...", ...}]}`.
 
+Undelivered events are capped per sender by `maxEventsPerSender` (default 100; oldest are
+dropped once the cap is hit). Set `eventsStorePath` to a file path to also persist the
+queue across restarts; leave it empty to keep events in memory only.
+
 ### Server Deployment
 
 ```bash
@@ -152,12 +156,12 @@ On shared hosts, review `start.sh` before using it as-is.
 | Category | Commands |
 | --- | --- |
 | **Start** | `/claude`, `/cursor`, `/codex`, `/opencode`, `/bash`, `/start <cmd>` |
-| **Send** | direct text, `/1 text`, `/send [id] [--output result\|stream] <text>` |
+| **Send** | direct text, `/1 text`, `/send [id\|#id] [--output result\|stream] <text>`, `/send [id] -- <text>` |
 | **Confirm** | `/y`, `/n`, `/enter`, `/esc`, `/tab`, `/key <name>` |
 | **Monitor** | `/status`, `/output`, `/screen`, `/logs`, `/watch`, `/list`, `/all` |
 | **Mode** | `/mode [id] [result\|stream]` |
 | **Manage** | `/use <id>`, `/stop`, `/stopall`, `/kill <id>`, `/restart` |
-| **Paths** | `/cd`, `/pwd`, `/ls [path]`, `/paths`, `/cat <file>` |
+| **Paths** | `/cd`, `/pwd`, `/ls [--all] [path]`, `/paths`, `/cat <file>` |
 | **Ownership** | `/owner`, `/handoff`, `/claim` |
 | **System** | `/ping`, `/info`, `/help`, `/reboot`, `/exit` |
 
@@ -250,6 +254,15 @@ The test suite under `tests/` documents the intended behavior contract (commands
 - Treat `logs/` and `sessions/` as local runtime data, not release artifacts
 - The message verification gate adds optional password protection for remote channels
 - The tool channel bypasses the message gate (designed for programmatic access)
+- Claude sessions launch with `--permission-mode acceptEdits` plus an explicit
+  `--allowedTools` allowlist (`Read,Write,Edit,Glob,Grep,Bash,WebFetch`) rather than
+  `bypassPermissions`. Anything outside the allowlist still triggers a confirmation
+  prompt, which CodeCLI surfaces as `need_confirmation`. The list is defined once in
+  `cli_orchestrator/tools/claude.py` (`CLAUDE_ALLOWED_TOOLS`) and shared by the
+  interactive launch, print mode and the session process — narrow it there if you want
+  a stricter policy.
+- WeChat `token` can be supplied out-of-band via `channels.weixin.<name>.tokenEnv`
+  (name of an environment variable), same as `authTokenEnv` for the HTTP channel
 
 ## License
 

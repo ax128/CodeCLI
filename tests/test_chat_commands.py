@@ -772,7 +772,7 @@ def test_send_command_requires_payload_after_output_override(tmp_path: Path):
     chat._handle_command("/send --output stream", "codecli", replies.append, is_tg=False)
 
     assert fake_mgr.sent_messages == []
-    assert replies[-1] == "Usage: /send [#id] [--output result|stream] <text>  |  /send <id> -- <text>"
+    assert replies[-1] == "Usage: /send [id|#id] [--output result|stream] <text>  |  /send [id] -- <text>"
 
 
 def test_one_off_output_override_does_not_persist_to_next_send(tmp_path: Path):
@@ -1008,18 +1008,19 @@ def test_send_command_errors_without_active_session(tmp_path: Path):
 
     chat._handle_command("/send continue", "codecli", replies.append, is_tg=False)
 
-    assert replies[-1] == "No active session. /send #<id> <text>"
+    assert replies[-1] == "No active session. /send <id> <text>"
 
 
-def test_send_command_treats_leading_number_as_payload_when_active_session_exists(tmp_path: Path):
+def test_send_command_treats_leading_number_as_session_id(tmp_path: Path):
+    """前导数字始终是 session id，不因是否存在活跃会话而改变语义。"""
     chat, fake_mgr = make_chat(tmp_path)
     chat._active["codecli"] = 2
     replies = []
 
     chat._handle_command("/send 1 First step", "codecli", replies.append, is_tg=False)
 
-    assert fake_mgr.sent_messages == [(2, "1 First step")]
-    assert replies[-1] == "Sent -> session 2"
+    assert fake_mgr.sent_messages == [(1, "First step")]
+    assert replies[-1] == "Sent -> session 1"
 
 
 def test_send_command_supports_explicit_numeric_session_target_with_separator(tmp_path: Path):
@@ -1031,6 +1032,36 @@ def test_send_command_supports_explicit_numeric_session_target_with_separator(tm
 
     assert fake_mgr.sent_messages == [(1, "First step")]
     assert replies[-1] == "Sent -> session 1"
+
+
+def test_send_command_keeps_double_dash_inside_payload(tmp_path: Path):
+    """非开头位置的 `--` 是普通正文，不得被当成分隔符而报 usage。"""
+    chat, fake_mgr = make_chat(tmp_path)
+    chat._active["codecli"] = 2
+    replies = []
+
+    chat._handle_command(
+        "/send git checkout -- .", "codecli", replies.append, is_tg=False
+    )
+
+    assert fake_mgr.sent_messages == [(2, "git checkout -- .")]
+    assert replies[-1] == "Sent -> session 2"
+
+
+def test_send_command_leading_separator_sends_numeric_payload_to_active_session(
+    tmp_path: Path,
+):
+    """`/send -- <text>` 用于向活跃会话发送以数字开头的正文。"""
+    chat, fake_mgr = make_chat(tmp_path)
+    chat._active["codecli"] = 2
+    replies = []
+
+    chat._handle_command(
+        "/send -- 3 files changed", "codecli", replies.append, is_tg=False
+    )
+
+    assert fake_mgr.sent_messages == [(2, "3 files changed")]
+    assert replies[-1] == "Sent -> session 2"
 
 
 def test_send_command_supports_hash_session_target(tmp_path: Path):
@@ -1051,7 +1082,7 @@ def test_send_command_without_arguments_shows_usage(tmp_path: Path):
     chat._handle_command("/send", "codecli", replies.append, is_tg=False)
 
     assert fake_mgr.sent_messages == []
-    assert replies[-1] == "Usage: /send [#id] [--output result|stream] <text>  |  /send <id> -- <text>"
+    assert replies[-1] == "Usage: /send [id|#id] [--output result|stream] <text>  |  /send [id] -- <text>"
 
 
 def test_send_command_reports_missing_explicit_session(tmp_path: Path):
@@ -1150,7 +1181,7 @@ def test_send_command_rejects_empty_payload(tmp_path: Path):
     chat._handle_command("/send 1", "codecli", replies.append, is_tg=False)
 
     assert fake_mgr.sent_messages == []
-    assert replies[-1] == "Usage: /send [#id] [--output result|stream] <text>  |  /send <id> -- <text>"
+    assert replies[-1] == "Usage: /send [id|#id] [--output result|stream] <text>  |  /send [id] -- <text>"
 
 
 def test_mode_command_sets_and_reads_session_default_output_mode(tmp_path: Path):
@@ -3115,8 +3146,8 @@ def test_reboot_reports_spawn_failure_without_stopping_sessions(tmp_path: Path, 
     chat._handle_command("/reboot", "codecli", replies.append, is_tg=False)
 
     assert getattr(fake_mgr, "stop_all_preserve_state", False) is False
-    assert replies[0] == "Stopping all sessions..."
-    assert replies[-1] == "Reboot failed: spawn failed"
+    # spawn 失败时不应先回“Stopping all sessions...”——会话其实一个都没停。
+    assert replies == ["Reboot failed: spawn failed"]
 
 
 def test_info_command_includes_active_session_for_cli(tmp_path: Path):
@@ -3524,6 +3555,8 @@ async def test_run_http_registers_remote_channel_and_routes_messages(tmp_path: P
             "message_field": "text",
             "message_path": "/message",
             "events_path": "/events",
+            "events_store_path": "",
+            "max_events_per_sender": 100,
         },
     )
     monkeypatch.setattr("cli_orchestrator.chat.HTTPChannel", FakeHTTPChannel)

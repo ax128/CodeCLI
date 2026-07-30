@@ -18,6 +18,9 @@ DEFAULT_CONFIG_PATH = os.path.join(
 # 配置文件大小上限，防止把超大或异常文件读入内存。
 MAX_CONFIG_SIZE_BYTES = 1024 * 1024  # 1 MB
 
+# HTTP 通道未消费事件的默认每-sender 上限（超出丢最旧并计数）。
+DEFAULT_HTTP_MAX_EVENTS_PER_SENDER = 100
+
 DEFAULT_HTTP_CHANNEL_BIND = "127.0.0.1"
 DEFAULT_HTTP_CHANNEL_PORT = 8787
 DEFAULT_HTTP_MESSAGE_PATH = "/message"
@@ -120,6 +123,16 @@ def _port_number(value: Any, path: str, *, default: int) -> int:
         raise ValueError(f"Config '{path}' must be an integer port.")
     if value < 1 or value > 65535:
         raise ValueError(f"Config '{path}' must be between 1 and 65535.")
+    return value
+
+
+def _positive_int(value: Any, path: str, *, default: int) -> int:
+    if value is None:
+        return default
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"Config '{path}' must be an integer.")
+    if value < 1:
+        raise ValueError(f"Config '{path}' must be >= 1.")
     return value
 
 
@@ -282,6 +295,18 @@ def load_http_channel_config(
             "set a strong token (or use authTokenEnv) before enabling the HTTP channel."
         )
 
+    events_store_path = _non_empty_string(
+        raw.get("eventsStorePath"),
+        f"channels.http.{name}.eventsStorePath",
+        default="",
+        allow_empty=True,
+    )
+    max_events_per_sender = _positive_int(
+        raw.get("maxEventsPerSender"),
+        f"channels.http.{name}.maxEventsPerSender",
+        default=DEFAULT_HTTP_MAX_EVENTS_PER_SENDER,
+    )
+
     return {
         "name": name,
         "enabled": enabled,
@@ -294,6 +319,8 @@ def load_http_channel_config(
         "events_path": events_path,
         "auth_token": auth_token,
         "auth_token_env": auth_token_env,
+        "events_store_path": events_store_path,
+        "max_events_per_sender": max_events_per_sender,
     }
 
 

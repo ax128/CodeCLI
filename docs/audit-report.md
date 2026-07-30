@@ -3,7 +3,12 @@
 > 审计范围：当前仓库快照中的核心实现、配置加载、远程通道、会话恢复与测试基线
 > 审计日期：2026-04-04
 > 审计依据：[docs/audit-prompt.md](audit-prompt.md)
-> 状态更新（后续版本）：本报告所列 4 项发现已在代码中修复——①恢复态不再保留旧 PID（`manager.py` 在保存前将 `restore_info.process_id` 置空，并恢复 `terminate_stored_pid` 的 `expected_tokens`/`_read_process_cmdline` 校验）；②turn-complete 投递增加失败计数与上限，超限丢弃避免队首饥饿；③HTTP/WeChat 增加 sender 上限与 LRU 清理（`_prune_ephemeral_channels`），HTTP 事件增加每 sender 上限与持久化；④WeChat 发送 Future 经 `_observe_background_delivery_future` 记录异常。文中行号为审计当时快照，可能与当前代码有偏差。
+> 状态更新（后续版本）：文中行号为审计当时快照，可能与当前代码有偏差。各项当前状态：
+>
+> - **① 恢复态旧 PID：部分修复。** `manager.py` 已在保存前将 `restore_info.process_id` 置空。但需更正本报告原描述：`_cleanup_persisted_sessions()` 与 `restore_sessions()` **并不调用** `terminate_stored_pid()`，所以当前代码里不存在“启动/恢复时误杀被复用 PID”这条链路；`terminate_stored_pid()` 目前是一个仅由测试覆盖的公开辅助函数。该函数自身的防护已收紧（移除 `bash`/`agent` 这类过宽 token，且在无法核实身份时 fail-closed），但“启动 nonce / 父 PID / 启动时间”这类更强身份校验**尚未实现**；身份核实依赖 `/proc`，仅 Linux 有效。
+> - **② turn-complete 队首饥饿：已修复。** 投递增加失败计数与上限，超限丢弃。
+> - **③ 临时通道状态无界增长：已修复。** `_prune_ephemeral_channels` 做 LRU + idle TTL 清理，逐出时同步调用 `HTTPChannel.discard_sender()` 清掉该 sender 的事件与丢弃计数（否则 sender **总数**仍会无上限增长）；HTTP 事件的每 sender 上限与可选持久化已由 `channels.http.<name>.maxEventsPerSender` / `eventsStorePath` 接入配置。
+> - **④ WeChat fire-and-forget：已修复。** 发送 Future 经 `_observe_background_delivery_future` 记录异常。
 
 ## 结论摘要
 
@@ -33,6 +38,7 @@ python -m pytest -q
   - 这导致写回磁盘的恢复文件仍然保留旧的 `process_id`。
   - 后续 `_cleanup_persisted_sessions()` 或 `restore_sessions()` 会调用 `terminate_stored_pid()` 终止这个 PID。
   - `terminate_stored_pid()` 的保护条件只有“目标进程命令行包含 codex/claude/opencode/cursor/bash/agent 等 token”，不能抵御 PID 复用。
+  - （更正）上述“会调用 `terminate_stored_pid()`”在当前代码中并不成立，详见报告头部状态更新。
 - 影响：
   - 一旦旧 PID 已被系统复用给另一个同名 CLI 进程，CodeCLI 启动或恢复时可能错误终止用户后续启动的无关进程。
   - 这是恢复链路中的高风险正确性问题，也会造成跨任务误伤。

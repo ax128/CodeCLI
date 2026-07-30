@@ -35,8 +35,13 @@ Programmatic mode supports session continuation with `--continue` / `--resume`.
 We keep the returned `session_id` and resume that exact Claude conversation.
 
 Permission system: prompts for file modifications and command execution.
-For print mode, use `--permission-mode acceptEdits` and `--allowedTools`
-to pre-authorize the safe subset needed for autonomous runs.
+We launch with `--permission-mode acceptEdits` plus an explicit `--allowedTools`
+allowlist (see CLAUDE_PERMISSION_ARGS below) rather than `bypassPermissions`:
+the allowlist is auditable and keeps anything outside it going through a
+confirmation prompt, which CodeCLI surfaces as `need_confirmation`.
+The allowlist must cover the tools an autonomous run actually needs -- notably
+`Bash`, without which the agent cannot run builds or tests in print mode
+(`-p`), where there is no human to answer the permission prompt.
 
 Agent SDK (preferred for programmatic use):
   Python: claude-agent-sdk  |  TS: @anthropic-ai/claude-agent-sdk
@@ -55,6 +60,17 @@ import re
 from ..protocol import ProviderCapability
 from . import ToolAdapter, register
 
+# Claude 启动时的权限参数。这里是唯一定义点：交互启动（ClaudeAdapter.args）、
+# print 模式（ClaudeAdapter.json_command）和会话进程（process.ClaudeSessionProcess）
+# 必须共用同一套，否则三条路径的权限行为会静默地不一致。
+CLAUDE_ALLOWED_TOOLS = "Read,Write,Edit,Glob,Grep,Bash,WebFetch"
+CLAUDE_PERMISSION_ARGS: tuple[str, ...] = (
+    "--permission-mode",
+    "acceptEdits",
+    "--allowedTools",
+    CLAUDE_ALLOWED_TOOLS,
+)
+
 
 class ClaudeAdapter(ToolAdapter):
     def __init__(self):
@@ -70,14 +86,7 @@ class ClaudeAdapter(ToolAdapter):
                 supports_usage=True,
                 supports_json_mode=True,
             ),
-            # 与模块 docstring 一致：autonomous 运行用 acceptEdits + allowedTools 预授权安全子集，
-            # 而不是 bypassPermissions（后者会跳过所有权限检查，远程场景风险更高）。
-            args=[
-                "--permission-mode",
-                "acceptEdits",
-                "--allowedTools",
-                "Read,Write,Edit,Glob,Grep",
-            ],
+            args=list(CLAUDE_PERMISSION_ARGS),
             tui=False,
             clear_keys=[],
             submit_delay=0.15,
@@ -185,10 +194,7 @@ class ClaudeAdapter(ToolAdapter):
             "stream-json",
             "--verbose",
             "--include-partial-messages",
-            "--permission-mode",
-            "acceptEdits",
-            "--allowedTools",
-            "Read,Write,Edit,Glob,Grep",
+            *CLAUDE_PERMISSION_ARGS,
         ]
 
     def clean_output(self, text: str) -> str:

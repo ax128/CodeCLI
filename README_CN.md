@@ -117,6 +117,9 @@ curl -sS "http://127.0.0.1:8787/events?sender=alice" \
 
 返回值：`POST /message` 返回 `{"ok": true, "accepted": true, "channel_key": "..."}`；`GET /events` 返回 `{"ok": true, "events": [{"text": "...", ...}]}`（events 会被 drain）。
 
+未消费事件按 sender 受 `maxEventsPerSender` 限制（默认 100，超出丢最旧）。把
+`eventsStorePath` 设为文件路径可让队列跨重启持久化；留空则只保存在内存里。
+
 ### 服务器部署
 
 ```bash
@@ -152,12 +155,12 @@ curl -sS "http://127.0.0.1:8787/events?sender=alice" \
 | 分类 | 命令 |
 | --- | --- |
 | **启动** | `/claude`、`/cursor`、`/codex`、`/opencode`、`/bash`、`/start <cmd>` |
-| **发送** | 直接输入文本、`/1 text`、`/send [id] [--output result\|stream] <text>` |
+| **发送** | 直接输入文本、`/1 text`、`/send [id\|#id] [--output result\|stream] <text>`、`/send [id] -- <text>` |
 | **确认** | `/y`、`/n`、`/enter`、`/esc`、`/tab`、`/key <name>` |
 | **监控** | `/status`、`/output`、`/screen`、`/logs`、`/watch`、`/list`、`/all` |
 | **模式** | `/mode [id] [result\|stream]` |
 | **管理** | `/use <id>`、`/stop`、`/stopall`、`/kill <id>`、`/restart` |
-| **路径** | `/cd`、`/pwd`、`/ls [path]`、`/paths`、`/cat <file>` |
+| **路径** | `/cd`、`/pwd`、`/ls [--all] [path]`、`/paths`、`/cat <file>` |
 | **归属** | `/owner`、`/handoff`、`/claim` |
 | **系统** | `/ping`、`/info`、`/help`、`/reboot`、`/exit` |
 
@@ -250,6 +253,13 @@ python -m build
 - `logs/` 和 `sessions/` 属于本地运行时数据，不应作为发布内容
 - 消息验证门控为远程通道提供可选的密码保护
 - Tool 通道会绕过消息门控（为程序化调用设计）
+- Claude 会话使用 `--permission-mode acceptEdits` 加显式 `--allowedTools` 白名单
+  （`Read,Write,Edit,Glob,Grep,Bash,WebFetch`）启动，而不是 `bypassPermissions`。
+  白名单之外的工具仍会触发确认提示，CodeCLI 会把它呈现为 `need_confirmation`。
+  该列表在 `cli_orchestrator/tools/claude.py`（`CLAUDE_ALLOWED_TOOLS`）单点定义，
+  交互启动、print 模式与会话进程共用；需要更严格的策略就改这一处。
+- 微信 `token` 可以通过 `channels.weixin.<name>.tokenEnv`（环境变量名）带外提供，
+  与 HTTP 通道的 `authTokenEnv` 一致
 
 ## License
 

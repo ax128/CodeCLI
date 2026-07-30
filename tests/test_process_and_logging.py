@@ -698,7 +698,7 @@ def test_claude_session_process_uses_print_stream_mode(monkeypatch, tmp_path):
         "--permission-mode",
         "acceptEdits",
         "--allowedTools",
-        "Read,Write,Edit,Glob,Grep",
+        "Read,Write,Edit,Glob,Grep,Bash,WebFetch",
     ]
     assert seen["kwargs"]["cwd"] == str(tmp_path)
     assert "Thinking..." in output
@@ -736,7 +736,7 @@ def test_claude_session_process_reuses_existing_session_id(monkeypatch, tmp_path
         "--permission-mode",
         "acceptEdits",
         "--allowedTools",
-        "Read,Write,Edit,Glob,Grep",
+        "Read,Write,Edit,Glob,Grep,Bash,WebFetch",
     ]
 
 
@@ -771,7 +771,7 @@ def test_claude_session_process_strips_conflicting_launch_flags(monkeypatch, tmp
         "--permission-mode",
         "acceptEdits",
         "--allowedTools",
-        "Read,Write,Edit,Glob,Grep",
+        "Read,Write,Edit,Glob,Grep,Bash,WebFetch",
     ]
 
 
@@ -1013,7 +1013,8 @@ def test_watch_notifications_run_on_event_worker(tmp_path, monkeypatch):
         mgr._event_queue.put(None)
 
 
-def test_event_queue_is_bounded_and_drops_oldest_without_blocking(tmp_path, monkeypatch):
+def test_event_queue_is_bounded_and_drops_newest_without_blocking(tmp_path, monkeypatch):
+    """队列满时丢弃当前事件，保留已入队序列的因果顺序（state_change 先于 turn_complete）。"""
     logs_dir = tmp_path / "logs"
     sessions_dir = tmp_path / "sessions"
     logs_dir.mkdir()
@@ -1056,7 +1057,7 @@ def test_event_queue_is_bounded_and_drops_oldest_without_blocking(tmp_path, monk
 
         event_type, payload = mgr._event_queue.get_nowait()
         assert event_type == "turn"
-        assert payload[1] == "new"
+        assert payload[1] == "old"
     finally:
         # If the worker is still running for any reason, shut it down without blocking.
         try:

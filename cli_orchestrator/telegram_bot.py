@@ -200,7 +200,9 @@ class TelegramBot:
         provided = text[len("/bind") :].strip()
         if not provided:
             return False
-        return hmac.compare_digest(provided, bind_token)
+        # 比较 bytes 而非 str：compare_digest 对含非 ASCII 的 str 会抛 TypeError，
+        # 那会让一个含中文的 bindToken 直接打断 discover_chat_id。
+        return hmac.compare_digest(provided.encode("utf-8"), bind_token.encode("utf-8"))
 
     def set_commands(self):
         """注册 Bot 命令菜单，输入 / 时显示补全列表。"""

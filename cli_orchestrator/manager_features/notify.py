@@ -12,19 +12,19 @@ EVENT_QUEUE_DROP_LOG_INTERVAL = 5.0
 
 class SessionManagerNotifyMixin:
     def _enqueue_event(self, item) -> None:
-        """非阻塞入队统一事件队列；队列满时丢弃最旧事件而不是阻塞生产者线程。
+        """非阻塞入队统一事件队列；队列满时丢弃当前这条而不是阻塞生产者线程。
 
         watcher/notify 在会话线程里运行，若因队列满而阻塞会反过来卡住会话状态推进。
-        丢弃最旧事件可保证最新状态/回复始终能进入队列，并用计数 + 节流日志暴露丢弃。
+
+        这里丢“最新”而非“最旧”：统一队列存在的理由就是保证同一 session 的
+        state_change 先于 turn_complete 到达 Chat 层（否则 pending_send 去重会失效）。
+        丢最旧恰好会拿掉配套的 state_change，把已入队事件的因果顺序撞碎；丢最新则
+        只是这一条不投递，已在队列里的序列仍然自洽。
         """
         try:
             self._event_queue.put_nowait(item)
             return
         except queue_module.Full:
-            pass
-        try:
-            self._event_queue.get_nowait()  # 丢弃最旧
-        except queue_module.Empty:
             pass
         self._event_queue_dropped = getattr(self, "_event_queue_dropped", 0) + 1
         now = time.time()
@@ -34,13 +34,9 @@ class SessionManagerNotifyMixin:
         ):
             self._event_queue_last_drop_log = now
             logger.warning(
-                "event queue full, dropped oldest (total dropped=%s)",
+                "event queue full, dropped newest (total dropped=%s)",
                 self._event_queue_dropped,
             )
-        try:
-            self._event_queue.put_nowait(item)
-        except queue_module.Full:
-            self._event_queue_dropped += 1
 
     def _event_worker(self) -> None:
         """Process notify and turn-complete events in order."""

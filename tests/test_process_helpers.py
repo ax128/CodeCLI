@@ -325,7 +325,7 @@ def test_claude_process_helpers_cover_prefix_summary_and_event_parsing():
             "Bash",
             json.dumps({"command": 'curl -H "Authorization: Bearer sk-123" https://example.com'}),
         )
-        == "Running curl -H Authorization: Bearer <redacted> https://example.com\n"
+        == 'Running curl -H "Authorization: Bearer <redacted>" https://example.com\n'
     )
     assert (
         proc._summarize_tool_call(

@@ -4,7 +4,7 @@ from ..protocol import AgentErrorCategory, AgentErrorCode
 from ..process import KEYS
 
 SEND_USAGE = (
-    "Usage: /send [#id] [--output result|stream] <text>  |  /send <id> -- <text>"
+    "Usage: /send [id|#id] [--output result|stream] <text>  |  /send [id] -- <text>"
 )
 MODE_USAGE = "Usage: /mode [id] [result|stream]"
 
@@ -95,6 +95,12 @@ def _ensure_session_exists(chat, sid: int) -> None:
     chat.mgr.get_status(sid)
 
 
+def _parse_session_token(token: str) -> int | None:
+    """把 ``12`` 或 ``#12`` 解析为 session id；不是 session id 时返回 None。"""
+    candidate = token[1:] if token.startswith("#") else token
+    return int(candidate) if candidate.isdigit() else None
+
+
 def handle_session_command(
     chat, cmd: str, parts: list[str], channel_key: str, reply_fn, is_tg: bool
 ) -> bool:
@@ -105,22 +111,29 @@ def handle_session_command(
         args = parts[1:]
         sid = None
         output_mode = None
-        payload = ""
 
-        if "--" in args:
-            # 形式 /send <id> -- <text>：-- 前必须是单个数字 session id，-- 后是 payload。
-            sep = args.index("--")
-            head, payload_tokens = args[:sep], args[sep + 1 :]
-            if len(head) == 1 and head[0].isdigit():
-                sid = int(head[0])
-                payload = " ".join(payload_tokens)
-            else:
-                chat._command_error(channel_key, reply_fn, SEND_USAGE)
-                return True
+        # `--` 只有出现在开头（可选的 session id 之后）时才是分隔符，其后全部当正文。
+        # 其余位置的 `--` 一律是普通文本，`/send git checkout -- .` 因此仍能正常发送。
+        separator_payload: list[str] | None = None
+        if args[0] == "--":
+            separator_payload = args[1:]
+        elif (
+            len(args) >= 2
+            and args[1] == "--"
+            and _parse_session_token(args[0]) is not None
+        ):
+            sid = _parse_session_token(args[0])
+            separator_payload = args[2:]
+
+        if separator_payload is not None:
+            payload = " ".join(separator_payload)
         else:
-            # 形式 /send [#id] [--output result|stream] <text>
-            if args[0].startswith("#") and args[0][1:].isdigit():
-                sid = int(args[0][1:])
+            # 形式 /send [id|#id] [--output result|stream] <text>
+            # 前导数字始终是 session id（与 README / help / chat docstring 一致）；
+            # 要发送以数字开头的正文，用 `/send -- <text>` 或 `/send <id> -- <text>`。
+            leading_sid = _parse_session_token(args[0])
+            if leading_sid is not None:
+                sid = leading_sid
                 args = args[1:]
             if args[:1] == ["--output"]:
                 if len(args) < 2:
@@ -132,20 +145,6 @@ def handle_session_command(
                     chat._command_error(channel_key, reply_fn, str(e))
                     return True
                 args = args[2:]
-            if not args:
-                chat._command_error(channel_key, reply_fn, SEND_USAGE)
-                return True
-            # 前导裸数字的歧义处理：
-            #  - "/send N"（仅此一个数字）：视为 session id 且缺 payload -> 报 usage
-            #  - "/send N <text>" 且有活跃会话：N 是 payload 的一部分，发到活跃会话
-            #  - "/send N <text>" 且无活跃会话：N 是显式 session id
-            if sid is None and args[0].isdigit():
-                if len(args) == 1:
-                    chat._command_error(channel_key, reply_fn, SEND_USAGE)
-                    return True
-                if chat._active.get(channel_key) is None:
-                    sid = int(args[0])
-                    args = args[1:]
             payload = " ".join(args)
 
         if not payload.strip():
@@ -157,7 +156,7 @@ def handle_session_command(
             chat._command_error(
                 channel_key,
                 reply_fn,
-                "No active session. /send #<id> <text>",
+                "No active session. /send <id> <text>",
                 code=AgentErrorCode.SESSION_NOT_FOUND.value,
                 category=AgentErrorCategory.SESSION,
             )

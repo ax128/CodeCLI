@@ -33,10 +33,9 @@ _NOTIFY_STATES = {"need_confirmation", "completed", "error", "stopped", "idle"}
 
 # 单个进程允许托管的最大会话数，防止无限制创建拖垮宿主。
 MAX_SESSIONS = 20
-# 统一事件队列容量：满时丢弃最旧事件而不是阻塞生产者（避免 watcher/notify 线程卡死）。
+# 统一事件队列容量：满时丢弃当前事件而不是阻塞生产者（避免 watcher/notify 线程卡死）。
+# 丢弃计数与节流日志间隔见 manager_features/notify.py。
 MAX_EVENT_QUEUE_SIZE = 1000
-# 事件丢弃日志节流间隔（秒），避免高频丢弃刷爆日志。
-EVENT_QUEUE_DROP_LOG_INTERVAL = 5.0
 
 # Fallback adapter for unknown tools (pure pyte, no chrome filtering)
 _FALLBACK_ADAPTER = ToolAdapter(name="generic", command="", tui=False)
@@ -68,6 +67,8 @@ class SessionManager(
         )
         self._event_queue_dropped = 0
         self._event_queue_last_drop_log = 0.0
+        # 已预占 sid、但尚未写回 _sessions 的启动数（MAX_SESSIONS 限额的一部分）。
+        self._pending_starts = 0
         self._event_worker_thread = threading.Thread(
             target=self._event_worker,
             name="event-worker",
@@ -195,13 +196,28 @@ class SessionManager(
             ]
             for k in stopped_sids:
                 del self._sessions[k]
-            if len(self._sessions) >= MAX_SESSIONS:
+            # 把尚未写回 _sessions 的并发启动一并计入：session 是在锁外 proc.start()
+            # 之后才入表的，只看 len(self._sessions) 会让并发调用一起穿过上限。
+            in_flight = getattr(self, "_pending_starts", 0)
+            if len(self._sessions) + in_flight >= MAX_SESSIONS:
                 raise RuntimeError(
-                    f"Too many sessions ({len(self._sessions)} >= {MAX_SESSIONS}); "
+                    f"Too many sessions ({len(self._sessions) + in_flight} >= {MAX_SESSIONS}); "
                     "stop or kill some before starting more."
                 )
+            self._pending_starts = in_flight + 1
             sid = self._next_id
             self._next_id += 1
+
+        try:
+            return self._start_cli_locked_slot(sid, command, cwd, tool)
+        finally:
+            with self._lock:
+                self._pending_starts = max(0, self._pending_starts - 1)
+
+    def _start_cli_locked_slot(
+        self, sid: int, command: str, cwd: str, tool: str | None
+    ) -> int:
+        """start_cli 的主体；sid 与并发名额已由调用方在锁内预占。"""
 
         if not tool:
             argv = self._command_argv(command)

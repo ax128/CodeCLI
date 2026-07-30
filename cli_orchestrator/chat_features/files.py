@@ -206,7 +206,12 @@ class ChatFileMixin:
             )
             return None
         text = raw.decode("utf-8", errors="replace")
-        return [line.rstrip("\n\r") for line in text.splitlines()]
+        # 只按 \n 切分：str.splitlines() 还会在 \x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029 处断行，
+        # 含换页符的源码会因此与编辑器行号对不上，而 /cat 的价值就在于行号定位。
+        lines = text.split("\n")
+        if lines and lines[-1] == "":
+            lines.pop()  # 末尾换行不算一行，与 readlines() 语义保持一致
+        return [line.rstrip("\r") for line in lines]
 
     def _reply_cat_from(
         self,

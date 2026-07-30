@@ -207,6 +207,11 @@ class HTTPChannel:
 
         try:
             self._on_message(sender, text)
+        except SystemExit:
+            # /exit、/reboot 在这个请求线程里 raise SystemExit。此时 Chat.request_shutdown()
+            # 已经调过 shutdown()，serve_forever 正在收尾；让异常继续冒泡只会杀掉当前请求线程，
+            # 客户端看到的是连接被重置。这里正常回 200，退出交给 runner 完成。
+            pass
         except Exception as exc:
             self._send_json(handler, 500, {"ok": False, "error": str(exc)})
             return

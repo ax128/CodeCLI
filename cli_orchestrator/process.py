@@ -14,6 +14,7 @@ from typing import Any, cast
 import pexpect
 import pyte
 from .logger import logger
+from .tools.claude import CLAUDE_PERMISSION_ARGS
 
 # Special key mappings → escape sequences
 KEYS = {
@@ -137,13 +138,11 @@ def _redact_secret_text(text: str) -> str:
     """Redact common secret patterns from a command/tool summary string."""
     if not text:
         return text
-    original = text
+    # 三个正则已经把包裹值的双引号一并吐掉了，不需要再全局删引号
+    # （那会把命令里无关参数的引号也吃掉，让摘要失真）。
     text = _SECRET_ENV_RE.sub(lambda m: f"{m.group(1)}=<redacted>", text)
     text = _BEARER_RE.sub(lambda m: f"{m.group(1)} <redacted>", text)
     text = _SECRET_FLAG_RE.sub(lambda m: f"{m.group(1)}<redacted>", text)
-    if text != original:
-        # 仅在确实发生脱敏时去掉包裹敏感参数的双引号，让摘要更干净，同时不污染正常命令的引号。
-        text = text.replace('"', "")
     return text
 
 
@@ -749,10 +748,7 @@ class ClaudeSessionProcess(_BaseJsonSessionProcess):
                 "stream-json",
                 "--verbose",
                 "--include-partial-messages",
-                "--permission-mode",
-                "acceptEdits",
-                "--allowedTools",
-                "Read,Write,Edit,Glob,Grep",
+                *CLAUDE_PERMISSION_ARGS,
             ]
         )
         return argv
